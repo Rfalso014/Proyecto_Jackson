@@ -50,10 +50,25 @@ namespace Asistente
 
         public static string ClaveATexto(byte[] k) { return Prefijo + Convert.ToBase64String(k); }
 
+        /// <summary>Acepta la clave como venga: el texto pegado (con o sin «asc1_», con comillas, espacios, saltos de línea
+        /// o una etiqueta delante) o la ruta de un archivo .txt que la tenga. Devuelve la clave limpia («asc1_…»).</summary>
+        public static string NormalizarClave(string t)
+        {
+            t = (t ?? "").Replace("﻿", "").Replace("​", "").Trim().Trim('"', '\'', '“', '”', '«', '»').Trim();
+            if (t.Length > 0 && t.Length < 260 && t.IndexOfAny(Path.GetInvalidPathChars()) < 0)
+                try { if (File.Exists(t)) t = File.ReadAllText(t).Replace("﻿", ""); } catch (Exception) { }
+            var junto = System.Text.RegularExpressions.Regex.Replace(t, @"\s+", "");
+            var m = System.Text.RegularExpressions.Regex.Match(junto, @"asc1_([A-Za-z0-9+/]{43}=)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (!m.Success) m = System.Text.RegularExpressions.Regex.Match(t, @"(?<![A-Za-z0-9+/_])([A-Za-z0-9+/]{43}=)(?![A-Za-z0-9+/=])");
+            if (!m.Success) throw new InvalidDataException(t.Length == 0
+                ? "Falta la clave: pégala o elige el archivo .txt con «Archivo…»."
+                : "Eso no parece la clave de instalación. Pega el texto que empieza por " + Prefijo + " o elige el archivo .txt de la clave con «Archivo…».");
+            return Prefijo + m.Groups[1].Value;
+        }
+
         public static byte[] ClaveDeTexto(string t)
         {
-            t = (t ?? "").Trim();
-            if (!t.StartsWith(Prefijo)) throw new InvalidDataException("La clave no tiene el formato correcto (empieza por " + Prefijo + ").");
+            t = NormalizarClave(t);
             byte[] k;
             try { k = Convert.FromBase64String(t.Substring(Prefijo.Length)); }
             catch (FormatException) { throw new InvalidDataException("La clave no tiene el formato correcto."); }

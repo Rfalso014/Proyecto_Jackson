@@ -45,6 +45,7 @@ namespace Asistente
         {
             Avisos.Clear();
             log("Comprobando la clave…");
+            o.Clave = Paquete.NormalizarClave(o.Clave);
             var clave = Paquete.ClaveDeTexto(o.Clave);
             var zip = Paquete.Descifrar(PaqueteInterno(), clave);
             var m = Aplicacion.LeerManifiesto(zip);
@@ -336,7 +337,7 @@ namespace Asistente
     class VentanaInstalador : Form
     {
         readonly TextBox carpeta = new TextBox { Dock = DockStyle.Fill };
-        readonly TextBox clave = new TextBox { Dock = DockStyle.Fill, UseSystemPasswordChar = true };
+        readonly TextBox clave = new TextBox { Dock = DockStyle.Fill, AllowDrop = true };
         readonly TextBox datos = new TextBox { Dock = DockStyle.Fill };
         readonly CheckBox postgres = Casilla("Guardar los datos en PostgreSQL (recomendado). Si la PC no lo tiene, lo instala.", true);
         readonly CheckBox arranque = Casilla("Encender el programa solo al iniciar sesión en Windows", true);
@@ -380,9 +381,31 @@ namespace Asistente
             buscar.Click += (s, e) =>
             {
                 using (var d = new OpenFileDialog { Title = "Archivo con la clave de instalación", Filter = "Texto (*.txt)|*.txt|Todos|*.*" })
-                    if (d.ShowDialog(this) == DialogResult.OK) { clave.Text = File.ReadAllText(d.FileName).Trim(); Log("Clave leída del archivo."); }
+                    if (d.ShowDialog(this) == DialogResult.OK) { clave.Text = d.FileName; RevisarClave(); }
             };
+            // La clave se puede pegar (con o sin «asc1_»), escribir la ruta del .txt, elegirlo con «Archivo…» o arrastrarlo al campo.
+            clave.DragEnter += (s, e) => { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
+            clave.DragDrop += (s, e) => { var f = e.Data.GetData(DataFormats.FileDrop) as string[]; if (f != null && f.Length > 0) { clave.Text = f[0]; RevisarClave(); } };
+            clave.Leave += (s, e) => RevisarClave();
             instalar.Click += (s, e) => Empezar();
+        }
+
+        string ultimaRevision;
+        /// <summary>Deja la clave limpia en el campo y dice en el registro si abre este instalador.</summary>
+        void RevisarClave()
+        {
+            if (clave.Text.Trim().Length == 0 || clave.Text == ultimaRevision) return;
+            string mensaje;
+            try
+            {
+                var t = Paquete.NormalizarClave(clave.Text);
+                clave.Text = t;
+                Paquete.Descifrar(Instalacion.PaqueteInterno(), Paquete.ClaveDeTexto(t));
+                mensaje = "Clave correcta: abre este instalador.";
+            }
+            catch (Exception e) { mensaje = e.Message; }
+            ultimaRevision = clave.Text;
+            Log(mensaje);
         }
 
         static void Fila(TableLayoutPanel t, int f, string etiqueta, Control campo, Control boton)

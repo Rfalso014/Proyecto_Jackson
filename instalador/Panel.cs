@@ -207,9 +207,10 @@ namespace Asistente
             var texto = Credenciales.Leer(Ajustes.CredClave);
             if (string.IsNullOrEmpty(texto))
             {
-                texto = Pedido("Clave del paquete", "Escribe la clave de instalación del Asistente de Compras (empieza por asc1_). Se guardará en el Administrador de credenciales de Windows.");
+                texto = Pedido("Clave del paquete", "Pega la clave de instalación del Asistente de Compras (empieza por asc1_) o la ruta del archivo .txt que la tiene. Se guardará en el Administrador de credenciales de Windows.");
                 if (string.IsNullOrEmpty(texto)) { Log("Actualización cancelada."); return; }
             }
+            texto = Paquete.NormalizarClave(texto);
             var clave = Paquete.ClaveDeTexto(texto);
             Log("Descargando de GitHub (rama " + Ajustes.Rama + ")…");
             var paquete = GitHub.BajarPaquete(() => Pedido("Acceso a GitHub", "El repositorio es privado. Escribe una clave de acceso (token) de GitHub con permiso de solo lectura. Se guardará en el Administrador de credenciales de Windows."));
