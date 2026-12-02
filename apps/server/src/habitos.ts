@@ -13,6 +13,8 @@ import type { Db } from './db.ts';
 export interface ConfigReparto { sesgo: boolean; muestras: boolean; temporada: boolean }
 const MODS: Modulo[] = ['claro', 'ep', 'acc'];
 const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
+/** Tiendas marcadas «ignorar» en Ajustes (cerradas o que no cuentan): se saltan sin avisar. */
+const ignoradas = async (db: Db) => new Set((await db.q<{ nombre: string }>('select nombre from columnas_ignoradas')).map(r => norm(r.nombre)));
 
 export async function config(db: Db, modulo: Modulo): Promise<ConfigReparto> {
   const [c] = await db.q<ConfigReparto>('select sesgo, muestras, temporada from reparto_config where modulo = $1', [modulo]);
@@ -50,6 +52,7 @@ export async function importarDistribuciones(db: Db, ruta: string, log: (m: stri
   try {
     const T = await db.q<Pick<Tienda, 'id' | 'erp' | 'alias'>>('select id, erp, alias from tiendas');
     const idDe = new Map<string, number>(); for (const t of T) for (const n of [t.erp, ...(t.alias ?? [])]) idDe.set(norm(n), t.id);
+    const ign = await ignoradas(db);
     const archivos: { ruta: string; anio: number | null }[] = [];
     const recorrer = (d: string, anio: number | null, nivel: number) => {
       for (const f of readdirSync(d, { withFileTypes: true })) {
@@ -70,7 +73,7 @@ export async function importarDistribuciones(db: Db, ruta: string, log: (m: stri
       if (!d) { res.sinHoja.push(nombre); continue; }
       const fecha = fechaDeNombre(nombre, a.anio) ?? statSync(a.ruta).mtime.toISOString().slice(0, 10);
       const arts: ArticuloDistribuido<number>[] = d.articulos.map(x => ({ ...x, t: x.t.flatMap(e => {
-        const id = idDe.get(norm(e.tienda)); if (id == null) { desconocidas.add(e.tienda); return []; }
+        const id = idDe.get(norm(e.tienda)); if (id == null) { if (!ign.has(norm(e.tienda))) desconocidas.add(e.tienda); return []; }
         return [{ ...e, tienda: id }];
       }) }));
       await db.tx(async q => {
@@ -97,6 +100,7 @@ export async function importarVentas(db: Db, datos: Uint8Array) {
   const T = await db.q<Pick<Tienda, 'id' | 'erp' | 'corto' | 'alias'>>('select id, erp, corto, alias from tiendas');
   const idDe = new Map<string, number>();
   for (const t of T) for (const n of [t.corto, t.erp, t.erp.replace(/^BC[MN]\s+/i, ''), ...(t.alias ?? [])]) idDe.set(norm(n), t.id);
+  const ign = await ignoradas(db);
   const desconocidas = new Set<string>();
   await db.tx(async q => {
     for (const m of MODS) {
@@ -106,7 +110,7 @@ export async function importarVentas(db: Db, datos: Uint8Array) {
       await q('delete from ventas_marca where modulo = $1', [m]);
       const suma = new Map<string, number>();
       for (const x of v.marcas[m]) {
-        const id = idDe.get(norm(x.tienda)); if (id == null) { desconocidas.add(x.tienda); continue; }
+        const id = idDe.get(norm(x.tienda)); if (id == null) { if (!ign.has(norm(x.tienda))) desconocidas.add(x.tienda); continue; }
         const k = `${id}|${x.marca}`; suma.set(k, (suma.get(k) ?? 0) + x.unidades);
       }
       for (const [k, u] of suma) { const [id, marca] = [Number(k.slice(0, k.indexOf('|'))), k.slice(k.indexOf('|') + 1)];
