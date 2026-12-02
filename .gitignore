@@ -1,0 +1,13 @@
+node_modules/
+dist/
+data/
+.env
+packages/core/test/fixtures/*.xlsx
+*.log
+respaldos/
+logs/
+osrm/datos/
+scripts/node-ruta.txt
+bot/.venv/
+bot/**/__pycache__/
+ocr/__pycache__/

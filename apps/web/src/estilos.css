@@ -1,0 +1,109 @@
+@import "tailwindcss";
+@import "maplibre-gl/dist/maplibre-gl.css";
+@source "../../../packages/core/src";
+
+@plugin "daisyui" { themes: false; }
+
+/* Identidad Baldera Comunicaciones (colores de board.webp) */
+@plugin "daisyui/theme" {
+  name: "baldera-noche";
+  default: true;
+  color-scheme: dark;
+  --color-base-100: #1C1C20; --color-base-200: #26262B; --color-base-300: #3C3C43; --color-base-content: #FFFFFF;
+  --color-primary: #FF3A3B; --color-primary-content: #FFFFFF;
+  --color-secondary: #FB644B; --color-secondary-content: #FFFFFF;
+  --color-accent: #FF507D; --color-accent-content: #FFFFFF;
+  --color-neutral: #FFFFFF; --color-neutral-content: #1C1C20;
+  --color-info: #60A5FA; --color-info-content: #0b1220;
+  --color-success: #22C55E; --color-success-content: #04130a;
+  --color-warning: #FBBF24; --color-warning-content: #1a1204;
+  --color-error: #FF3A3B; --color-error-content: #FFFFFF;
+  --radius-selector: 999px; --radius-field: .75rem; --radius-box: 1.25rem;
+  --size-selector: .25rem; --size-field: .25rem; --border: 1px; --depth: 0; --noise: 0;
+}
+@plugin "daisyui/theme" {
+  name: "baldera";
+  color-scheme: light;
+  --color-base-100: #F4F4F6; --color-base-200: #E9E9ED; --color-base-300: #CFCFD6; --color-base-content: #18181B;
+  --color-primary: #E8023B; --color-primary-content: #FFFFFF;
+  --color-secondary: #FB644B; --color-secondary-content: #FFFFFF;
+  --color-accent: #FF507D; --color-accent-content: #FFFFFF;
+  --color-neutral: #111113; --color-neutral-content: #FFFFFF;
+  --color-info: #3B82F6; --color-info-content: #FFFFFF;
+  --color-success: #16A34A; --color-success-content: #FFFFFF;
+  --color-warning: #F59E0B; --color-warning-content: #18181B;
+  --color-error: #E8023B; --color-error-content: #FFFFFF;
+  --radius-selector: 999px; --radius-field: .75rem; --radius-box: 1.25rem;
+  --size-selector: .25rem; --size-field: .25rem; --border: 1px; --depth: 0; --noise: 0;
+}
+
+@theme {
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+:root { --b-grad: linear-gradient(135deg, #FF507D 0%, #F9484F 45%, #E8023B 100%); }
+html, body { font-feature-settings: "tnum" 1, "cv11" 1; }
+[data-theme="baldera-noche"] body { background: var(--color-base-100); }
+/* modo oscuro: textos secundarios más legibles y bordes que se vean */
+[data-theme="baldera-noche"] .opacity-50 { opacity: .66; }
+[data-theme="baldera-noche"] .opacity-60 { opacity: .74; }
+[data-theme="baldera-noche"] .opacity-70 { opacity: .82; }
+[data-theme="baldera-noche"] .table :where(thead, tfoot) { color: rgb(255 255 255 / .72); }
+[data-theme="baldera-noche"] .table :where(tr:not(:last-child)) { border-color: #33333A; }
+[data-theme="baldera-noche"] .solo-claro { display: none !important; }
+[data-theme="baldera"] .solo-oscuro { display: none !important; }
+/* modo claro: fondo gris muy suave para que las tarjetas blancas resalten, textos secundarios más legibles */
+[data-theme="baldera"] body { background: #E4E4E9; }
+[data-theme="baldera"] .opacity-50 { opacity: .62; }
+[data-theme="baldera"] .opacity-60 { opacity: .7; }
+[data-theme="baldera"] .opacity-70 { opacity: .8; }
+[data-theme="baldera"] .table :where(thead, tfoot) { color: #52525B; }
+
+.grad { background: var(--b-grad); }
+.grad-text { background: var(--b-grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.eyebrow { font-size: .68rem; letter-spacing: .28em; text-transform: uppercase; font-weight: 700; }
+.num { font-variant-numeric: tabular-nums; }
+.swatch { width: .8rem; height: .8rem; border-radius: 50%; display: inline-block; box-shadow: 0 0 0 1.5px rgb(0 0 0 / .35); flex: none; }
+[data-theme="baldera-noche"] .swatch { box-shadow: 0 0 0 1.5px rgb(255 255 255 / .7); }
+.cant { width: 4.4rem; text-align: center; }
+.fino { scrollbar-width: thin; scrollbar-color: color-mix(in oklab, currentColor 25%, transparent) transparent; }
+
+.est { display: inline-flex; align-items: center; gap: .35rem; font-size: .72rem; font-weight: 600; padding: .15rem .55rem; border-radius: 999px; white-space: nowrap; }
+.est::before { content: ""; width: .45rem; height: .45rem; border-radius: 50%; background: currentColor; }
+
+.velo { position: fixed; inset: 0; background: rgb(0 0 0 / .55); backdrop-filter: blur(6px); z-index: 50; animation: aparece .2s ease; }
+.capa { animation: sube .24s cubic-bezier(.2, .8, .2, 1); }
+@keyframes aparece { from { opacity: 0 } }
+@keyframes sube { from { opacity: 0; transform: translateY(18px) scale(.99) } }
+
+.riel a { position: relative; }
+.riel a .rotulo { position: absolute; left: calc(100% + 10px); top: 50%; transform: translateY(-50%); white-space: nowrap; background: #111113; color: #fff; font-size: .75rem; padding: .3rem .55rem; border-radius: .5rem; opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 5; }
+.riel a:hover .rotulo { opacity: 1; }
+
+.maplibregl-popup-content { background: #111113; color: #fff; border-radius: .75rem; padding: .5rem .7rem; font: 500 12px Inter, system-ui; }
+.maplibregl-popup-tip { border-top-color: #111113 !important; border-bottom-color: #111113 !important; }
+
+.cargador-anillo { width: 48px; height: 48px; border-radius: 16px; background: var(--b-grad); position: relative; animation: latido 1.1s ease-in-out infinite; }
+.cargador-anillo::after { content: ""; position: absolute; inset: 12px; border-radius: 7px; background: var(--color-base-100); }
+@keyframes latido { 0%, 100% { transform: scale(.88) rotate(0) } 50% { transform: scale(1) rotate(90deg) } }
+@media (prefers-reduced-motion: reduce) { .cargador-anillo, .velo, .capa { animation: none } }
+
+/* usuario de almacén: solo consulta (el servidor también lo bloquea) */
+.solo-lectura .editable { pointer-events: none; opacity: .45; }
+
+/* campos numéricos sin flechitas del navegador (se usan − y +): el número queda completo a la vista */
+.sin-flechas, .cant { -moz-appearance: textfield; appearance: textfield; }
+.sin-flechas::-webkit-inner-spin-button, .sin-flechas::-webkit-outer-spin-button, .cant::-webkit-inner-spin-button, .cant::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+/* pestañas del detalle del modelo */
+.pestana { padding: .55rem 1rem; border-radius: .8rem; font-weight: 600; font-size: .9rem; display: flex; align-items: center; gap: .5rem; opacity: .75; }
+.pestana:hover { opacity: 1; background: color-mix(in oklab, currentColor 6%, transparent); }
+.pestana.activa { opacity: 1; background: var(--color-primary); color: #fff; box-shadow: 0 6px 18px -6px color-mix(in oklab, var(--color-primary) 60%, transparent); }
+
+/* explicación al pasar el puntero (ⓘ) */
+.tip { position: relative; cursor: help; outline: none; }
+.tip > .burbuja { display: none; position: absolute; z-index: 40; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); width: 17rem; padding: .6rem .75rem;
+  border-radius: .7rem; background: var(--color-base-300); color: var(--color-base-content); font-size: .74rem; font-weight: 500; text-transform: none; letter-spacing: 0;
+  line-height: 1.4; text-align: left; white-space: normal; box-shadow: 0 10px 30px -10px rgb(0 0 0 / .55); }
+.tip.der > .burbuja { left: auto; right: 0; transform: none; }
+.tip:hover > .burbuja, .tip:focus-visible > .burbuja { display: block; }

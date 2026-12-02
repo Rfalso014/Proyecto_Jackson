@@ -1,0 +1,26 @@
+{
+  "name": "asistente-compras",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "test": "npm -w @baldera/core run test && npm -w @baldera/server run test",
+    "dev:server": "npm -w @baldera/server run dev",
+    "dev:web": "npm -w @baldera/web run dev",
+    "build": "npm -w @baldera/web run build",
+    "start": "npm -w @baldera/server run start",
+    "lint": "node herramientas/eslint/node_modules/eslint/bin/eslint.js .",
+    "typecheck": "npm -w @baldera/core run typecheck && npm -w @baldera/server run typecheck && npm -w @baldera/web run typecheck",
+    "usuarios": "npm -w @baldera/server run usuarios --",
+    "respaldo": "powershell -ExecutionPolicy Bypass -File db/respaldo.ps1",
+    "pasar-a-postgres": "npm -w @baldera/server run pasar-a-postgres"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

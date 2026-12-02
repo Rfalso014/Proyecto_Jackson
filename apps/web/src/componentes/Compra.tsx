@@ -1,0 +1,228 @@
+import { useCallback, useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { ESTADO_HEX, ESTADO_TXT, fmt, type Calculo } from '@baldera/core/calculo';
+import { titulo } from '@baldera/core/colores';
+import { ALMACENES_CLARO, SUPLIDORES, origenPorDefecto, origenTexto } from '@baldera/core/pedido-ui';
+import { MODULOS, type Modelo } from '@baldera/core/tipos';
+import { api } from '../api.ts';
+import { conOrigen, conTotal, faltaClaro, origenModelo, totalModelo, useEstado } from '../estado.ts';
+import { Ayuda, BadgeEstatus, BadgePrio, Ico } from './ui.tsx';
+import { PopFiltro, describirFiltro, filtroActivo, pasaFiltro, type FiltroCol, type Valor } from './FiltroColumna.tsx';
+
+const RAPIDOS: Record<string, (c: Calculo, g: Modelo, t: number, r: boolean) => boolean> = {
+  Todos: () => true,
+  'Sin revisar': (_c, _g, _t, r) => !r,
+  Urge: c => c.prioridad === 'Urge',
+  Pronto: c => c.prioridad === 'Pronto',
+  'Quiebre en tiendas': c => c.quiebres > 0,
+  Parados: c => c.parados > 0,
+  'En el pedido': (_c, _g, t) => t > 0,
+  Descontinuados: (_c, g) => g.descontinuado,
+  'Con sustitutos': c => !!c.grupo,
+};
+
+/* Columnas que se pueden ordenar y filtrar con el ▾ (como en el HTML de Jackson) */
+type Col = 'nombre' | 'v' | 'e' | 'prioridad' | 'estatus' | 'sugerido' | 'comprar' | 'origen' | 'desc' | 'revisado';
+const NUMERICAS = new Set<Col>(['v', 'e', 'sugerido', 'comprar']);
+const ORDEN_PRIO = { Urge: 0, Pronto: 1, Baja: 2 } as const;
+const ORDEN_EST = { Reponer: 0, Saludable: 1, Sobrestock: 2, 'Sin mov.': 3, Agotado: 4 } as const;
+
+export function SelectorOrigen({ g, tam = 'select-sm' }: { g: Modelo; tam?: string }) {
+  const { modulo, lineas, setLineas } = useEstado();
+  const val = origenModelo(g, lineas, origenPorDefecto(modulo));
+  const ops = modulo === 'claro' ? Object.entries(ALMACENES_CLARO) : SUPLIDORES.map(s => [s, s] as const);
+  return (
+    <select className={`select ${tam} w-36 editable`} value={val} onClick={e => e.stopPropagation()} onChange={e => setLineas(L => conOrigen(g, e.target.value, L))}
+      aria-label={modulo === 'claro' ? 'Almacén Claro' : 'Suplidor'}>
+      {ops.map(([k, t]) => <option key={k} value={k}>{t}</option>)}
+    </select>
+  );
+}
+
+function MiniTiendas({ c }: { c: Calculo }) {
+  return (
+    <div className="flex items-end gap-[2px] h-7" aria-hidden>
+      {c.porTienda.filter(x => x.t.lat != null && !x.t.especial).map(x => (
+        <span key={x.i} title={`${x.t.corto}: V ${x.v} · S ${x.e} · ${ESTADO_TXT[x.estado]}`} className="w-1.5 rounded-sm"
+          style={{ height: Math.max(3, Math.min(28, 4 + x.v / Math.max(1, c.v) * 120)), background: ESTADO_HEX[x.estado] }} />
+      ))}
+    </div>
+  );
+}
+
+export function Compra({ busqueda }: { busqueda: string }) {
+  const { modulo, modelos, ctx, lineas, setLineas, abrirModelo, an, aviso, revisados, marcarRevisado } = useEstado();
+  const qc = useQueryClient();
+  const [rapido, setRapido] = useState('Todos');
+  const [filtros, setFiltros] = useState<Partial<Record<Col, FiltroCol>>>({});
+  const [orden, setOrden] = useState<{ col: Col; dir: 1 | -1 }>({ col: 'v', dir: -1 });
+  const [abierto, setAbierto] = useState<{ col: Col; ancla: DOMRect } | null>(null);
+  const cerrar = useCallback(() => setAbierto(null), []);
+  const usaDesc = modulo !== 'claro';   // en Claro no se marcan descontinuados (igual que en el v34)
+  const defecto = origenPorDefecto(modulo);
+  const TITULOS: Record<Col, string> = { nombre: 'Modelo', v: 'V', e: 'S', prioridad: 'Prioridad', estatus: 'Estatus', sugerido: 'Sugerido', comprar: 'Comprar', origen: modulo === 'claro' ? 'Almacén Claro' : 'Suplidor', desc: 'Descont.', revisado: 'Revisado' };
+
+  /** Lo que muestra (d) y el número para ordenar o comparar (n) de cada columna. */
+  const valor = useCallback((col: Col, { g, c }: { g: Modelo; c: Calculo }): Valor => {
+    const t = totalModelo(g, lineas);
+    switch (col) {
+      case 'nombre': return { d: titulo(g.nombre), n: 0 };
+      case 'v': return { d: fmt(c.v), n: c.v };
+      case 'e': return { d: fmt(c.e), n: c.e };
+      case 'prioridad': return { d: c.prioridad, n: ORDEN_PRIO[c.prioridad] };
+      case 'estatus': return { d: c.estatus, n: ORDEN_EST[c.estatus] };
+      case 'sugerido': return { d: c.sugerido ? String(c.sugerido) : '—', n: c.sugerido };
+      case 'comprar': return { d: t ? String(t) : '(vacío)', n: t };
+      case 'origen': return { d: t ? origenTexto(modulo, origenModelo(g, lineas, defecto)) : '(vacío)', n: 0 };
+      case 'desc': return { d: g.descontinuado ? 'Descontinuado' : 'Activo', n: g.descontinuado ? 1 : 0 };
+      case 'revisado': return { d: revisados.has(g.id) ? 'Revisado' : 'Sin revisar', n: revisados.has(g.id) ? 1 : 0 };
+    }
+  }, [lineas, revisados, modulo, defecto]);
+
+  // filas que pasan los chips rápidos y la búsqueda (sobre estas se aplican los filtros de columna)
+  const base = useMemo(() => modelos.filter(({ g, c }) => RAPIDOS[rapido](c, g, totalModelo(g, lineas), revisados.has(g.id))
+    && (!busqueda || (g.nombre + ' ' + g.variantes.map(v => v.codigo + ' ' + v.nombre).join(' ')).toLowerCase().includes(busqueda.toLowerCase()))), [modelos, rapido, busqueda, lineas, revisados]);
+  const pasaTodo = useCallback((x: { g: Modelo; c: Calculo }, salvo?: Col) => (Object.keys(filtros) as Col[]).every(k => k === salvo || pasaFiltro(filtros[k], valor(k, x))), [filtros, valor]);
+  const lista = useMemo(() => {
+    const L = base.filter(x => pasaTodo(x));
+    const { col, dir } = orden, num = NUMERICAS.has(col) || col === 'prioridad' || col === 'estatus' || col === 'desc' || col === 'revisado';
+    return L.slice().sort((a, b) => { const va = valor(col, a), vb = valor(col, b); return dir * (num ? va.n - vb.n : va.d.localeCompare(vb.d, 'es')) || b.c.v - a.c.v; });
+  }, [base, pasaTodo, orden, valor]);
+  const cambiarFiltro = (col: Col, f: FiltroCol | undefined) => setFiltros(x => { const n = { ...x }; if (f) n[col] = f; else delete n[col]; return n; });
+
+  // filtros activos como chips: siempre visibles y con × para quitarlos
+  const activos: [string, () => void][] = [
+    ...(Object.entries(filtros) as [Col, FiltroCol][]).filter(([, f]) => filtroActivo(f)).map(([k, f]) => [`${TITULOS[k]}: ${describirFiltro(f)}`, () => cambiarFiltro(k, undefined)] as [string, () => void]),
+    ...(orden.col !== 'v' || orden.dir !== -1 ? [[`Orden: ${TITULOS[orden.col]} ${orden.dir === 1 ? '↑' : '↓'}`, () => setOrden({ col: 'v', dir: -1 })] as [string, () => void]] : []),
+  ];
+  const limpiarTodo = () => { setFiltros({}); setOrden({ col: 'v', dir: -1 }); };
+
+  const tot = (k: 'v' | 'e' | 'sugerido') => modelos.reduce((a, x) => a + x.c[k], 0);
+  const enPedido = Object.values(lineas).reduce((a, l) => a + l.cantidad, 0);
+  const fecha = (s: string | null) => s ? new Date(s + 'T00:00').toLocaleDateString('es-DO', { day: 'numeric', month: 'short' }) : '';
+  /* Encabezado: clic en el nombre ordena; el ▾ abre ordenar + filtrar (como en Excel). */
+  const Th = ({ k, children, alinear = 'left' }: { k: Col; children?: React.ReactNode; alinear?: 'left' | 'right' | 'center' }) => {
+    const activo = filtroActivo(filtros[k]), ord = orden.col === k;
+    return (
+      <th className={alinear === 'right' ? 'text-right' : alinear === 'center' ? 'text-center' : ''}>
+        <span className="inline-flex items-center gap-0.5">
+          <button className={`inline-flex items-center gap-1 hover:text-primary ${ord ? 'text-primary' : ''}`} title="Ordenar"
+            onClick={() => setOrden(o => ({ col: k, dir: o.col === k ? (o.dir === 1 ? -1 : 1) : (NUMERICAS.has(k) ? -1 : 1) }))}>{children ?? TITULOS[k]}{ord ? (orden.dir === 1 ? ' ↑' : ' ↓') : ''}</button>
+          <button data-colbtn className={`btn btn-xs btn-square h-5 min-h-5 w-5 ${activo ? 'btn-primary' : 'btn-ghost opacity-60 hover:opacity-100'}`} aria-label={`Ordenar y filtrar ${TITULOS[k]}`}
+            title="Ordenar y filtrar esta columna" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setAbierto(a => a?.col === k ? null : { col: k, ancla: r }); }}>▾</button>
+        </span>
+      </th>);
+  };
+
+  const descontinuar = async (g: Modelo) => {
+    try {
+      for (const v of g.variantes) await api.descontinuar(modulo, v.codigo, !g.descontinuado);
+      await qc.invalidateQueries({ queryKey: ['analisis'] });
+      aviso(g.descontinuado ? `${titulo(g.nombre)}: ya no está descontinuado` : `${titulo(g.nombre)}: descontinuado, no se sugerirá comprar`, 'success');
+    } catch (e) { aviso((e as Error).message, 'error'); }
+  };
+
+  return (
+    <main className="flex-1 px-6 pt-6 pb-28">
+      <div className="flex items-end gap-4 flex-wrap">
+        <div>
+          <div className="eyebrow text-primary">{MODULOS[modulo]} · Compra</div>
+          <h1 className="text-3xl font-extrabold tracking-tight">Compra de <span className="grad-text">{MODULOS[modulo]}</span></h1>
+          <p className="opacity-60 text-sm mt-1">
+            Período de {an.dias} días{an.desde ? ` (${fecha(an.desde)} – ${fecha(an.hasta)})` : ''} · cobertura objetivo {ctx.cob} días · {modelos.length} modelos
+          </p>
+        </div>
+      </div>
+
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-5">
+        {[['Vendidas', fmt(tot('v')), 'en el período'], ['Stock', fmt(tot('e')), 'todas las tiendas'], ['Sugerido comprar', fmt(tot('sugerido')), 'unidades']].map(([a, b, s]) => (
+          <div key={a} className="rounded-box p-4 bg-base-200/60 border border-base-300">
+            <div className="text-[11px] uppercase tracking-wider font-semibold opacity-60">{a}</div><div className="text-3xl font-extrabold num">{b}</div><div className="text-xs opacity-60">{s}</div>
+          </div>))}
+        <div className="rounded-box p-4 grad text-white shadow-lg shadow-primary/20">
+          <div className="text-[11px] uppercase tracking-wider font-semibold">En tu pedido</div><div className="text-3xl font-extrabold num">{fmt(enPedido)}</div>
+          <div className="text-xs opacity-90">{new Set(Object.keys(lineas).map(cod => modelos.find(m => m.g.variantes.some(v => v.codigo === cod))?.g.id)).size} modelos</div>
+        </div>
+      </section>
+
+      {an.vendidosSinExistencia.length > 0 && (
+        <div role="alert" className="alert alert-soft alert-warning mt-4 text-sm">
+          <Ico n="alert" /><span><b>{an.vendidosSinExistencia.length} artículo(s) vendidos ya no tienen existencia</b> en ninguna tienda: {an.vendidosSinExistencia.slice(0, 6).map(c => {
+            const m = modelos.find(x => x.g.variantes.some(v => v.codigo === c)); return m ? titulo(m.g.nombre) : c; }).join(', ')}{an.vendidosSinExistencia.length > 6 ? '…' : ''}</span>
+        </div>)}
+
+      <div className="bg-base-100 rounded-box border border-base-300 mt-5">
+        <div className="px-4 py-2.5 border-b border-base-300 sticky top-16 bg-base-100 rounded-t-box z-20">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="opacity-60" title="Usa el ▾ de cada columna para ordenar y filtrar"><Ico n="filter" className="w-4 h-4" /></span>
+            {Object.keys(RAPIDOS).filter(k => usaDesc || k !== 'Descontinuados').map(k =>
+              <button key={k} onClick={() => setRapido(k)} className={`btn btn-xs rounded-full ${rapido === k ? 'btn-primary' : 'btn-ghost'}`}>{k}</button>)}
+            <div className="ml-auto flex items-center gap-2 text-xs" title="Modelos que ya miraste en este pedido">
+              <span className="opacity-70">Revisados <b className="num">{modelos.filter(m => revisados.has(m.g.id)).length}</b> de {modelos.length}</span>
+              <div className="w-24 h-1.5 rounded-full bg-base-300 overflow-hidden"><i className="block h-full bg-success" style={{ width: `${modelos.length ? modelos.filter(m => revisados.has(m.g.id)).length / modelos.length * 100 : 0}%` }} /></div>
+            </div>
+            <span className="text-xs opacity-60">{lista.length} de {modelos.length} modelos · {(['quiebre', 'porq', 'ok', 'parado'] as const).map(k =>
+              <span key={k} className="ml-2 inline-flex items-center gap-1"><i className="swatch" style={{ background: ESTADO_HEX[k] }} />{ESTADO_TXT[k]}</span>)}</span>
+          </div>
+          {activos.length > 0 && <div className="flex flex-wrap gap-1.5 mt-2">
+            {activos.map(([t, quitar]) => <span key={t} className="badge badge-primary badge-soft gap-1 py-3">{t}<button onClick={quitar} aria-label={`Quitar filtro ${t}`} className="opacity-70 hover:opacity-100"><Ico n="x" className="w-3 h-3" /></button></span>)}
+            <button className="btn btn-ghost btn-xs" onClick={limpiarTodo}>Limpiar todo</button>
+          </div>}
+        </div>
+        <table className="table [&_th]:px-2 [&_td]:px-2">
+          <thead><tr>
+            <Th k="nombre" /><Th k="v" alinear="right"><Ayuda k="V">V</Ayuda></Th><Th k="e" alinear="right"><Ayuda k="S">S</Ayuda></Th>
+            <Th k="prioridad"><Ayuda k="prioridad">Prioridad</Ayuda></Th><Th k="estatus"><Ayuda k="estatus">Estatus</Ayuda></Th>
+            <th><Ayuda k="tiendas">Tiendas</Ayuda></th><Th k="sugerido" alinear="right"><Ayuda k="sugerido">Sugerido</Ayuda></Th>
+            <Th k="comprar"><Ayuda k="comprar">Comprar</Ayuda></Th><Th k="origen"><Ayuda k="suplidor">{TITULOS.origen}</Ayuda></Th>
+            {usaDesc && <Th k="desc" alinear="center"><Ayuda k="descont" der>Descont.</Ayuda></Th>}<Th k="revisado" alinear="center"><Ayuda k="revisado" der>Revisado</Ayuda></Th></tr></thead>
+          <tbody>
+            {lista.map(({ g, c }) => {
+              const t = totalModelo(g, lineas);
+              return (
+                <tr key={g.id} className={`cursor-pointer hover:bg-base-200/60 ${t ? 'bg-primary/5' : ''} ${revisados.has(g.id) && !t ? 'opacity-70' : ''}`} onClick={() => abrirModelo(g.id)}>
+                  <td>
+                    <div className={`font-semibold ${g.descontinuado ? 'line-through decoration-1 opacity-60' : ''}`}>{titulo(g.nombre)}</div>
+                    <div className="flex items-center gap-1.5 mt-1">
+                      {g.variantes.map(v => <span key={v.codigo} className="swatch" style={{ background: v.hex }} title={v.color} />)}
+                      {g.descontinuado && <span className="badge badge-xs badge-warning">descontinuado</span>}
+                      {c.grupo && <span className="badge badge-xs badge-secondary badge-outline" title={`Se compra junto con: ${c.grupo.miembros.filter(m => m.id !== g.id).map(m => titulo(m.nombre)).join(', ')}. Solo sugeriría ${c.grupo.sugInd}.`}>↔ {c.grupo.miembros.length - 1} sust.</span>}
+                    </div>
+                  </td>
+                  <td className="text-right num">{fmt(c.v)}</td>
+                  <td className="text-right num">{fmt(c.e)}</td>
+                  <td><BadgePrio p={c.prioridad} /></td>
+                  <td><BadgeEstatus e={c.estatus} /></td>
+                  <td><MiniTiendas c={c} /></td>
+                  <td className={`text-right num font-bold ${c.sugerido ? 'text-primary' : 'opacity-40'}`}>{c.sugerido || '—'}</td>
+                  <td onClick={e => e.stopPropagation()}>
+                    <div className="join">
+                      <button className="btn btn-sm join-item editable" aria-label="Quitar uno" onClick={() => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, t - 1, L, defecto)); }}>−</button>
+                      <input type="number" min={0} className="input input-sm join-item cant num editable" placeholder="0" aria-label={`Cantidad de ${titulo(g.nombre)}`}
+                        value={t || ''} onChange={e => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, Number(e.target.value), L, defecto)); }} />
+                      <button className="btn btn-sm join-item editable" aria-label="Agregar uno" onClick={() => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, t + 1, L, defecto)); }}>+</button>
+                    </div>
+                    {c.sugerido > 0 && !t && <button className="btn btn-link btn-xs px-1 editable" onClick={() => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, c.sugerido, L, defecto)); }}>usar {c.sugerido}</button>}
+                    {t > 0 && g.variantes.length > 1 && <div className="text-[11px] opacity-70 mt-1">{g.variantes.filter(v => lineas[v.codigo]).map(v => `${v.color} ${lineas[v.codigo].cantidad}`).join(' · ')}</div>}
+                    {modulo === 'claro' && (() => { const fc = faltaClaro(g, lineas); return fc ? <div className={`text-[11px] mt-1 ${fc.falta ? 'text-warning font-semibold' : 'text-success'}`}>{fc.falta ? `Claro tiene ${fc.tiene} · faltan ${fc.falta} → mover` : `Claro tiene todo (${fc.tiene})`}</div> : null; })()}
+                  </td>
+                  <td onClick={e => e.stopPropagation()}>{t > 0 ? <><SelectorOrigen g={g} />
+                    {new Set(g.variantes.filter(v => lineas[v.codigo]).map(v => lineas[v.codigo].origen)).size > 1 && <div className="text-[11px] text-info mt-1">varios almacenes · ver detalle</div>}</> : <span className="text-xs opacity-40">—</span>}</td>
+                  {usaDesc && <td className="text-center" onClick={e => e.stopPropagation()}>
+                    <input type="checkbox" className="checkbox checkbox-sm checkbox-warning editable" checked={g.descontinuado} onChange={() => descontinuar(g)}
+                      title={g.descontinuado ? 'Descontinuado: no se sugiere comprar. Clic para quitarlo.' : 'Marcar como descontinuado (ya no viene)'} aria-label={`Descontinuado ${titulo(g.nombre)}`} /></td>}
+                  <td className="text-center" onClick={e => e.stopPropagation()}>
+                    <input type="checkbox" className="checkbox checkbox-sm checkbox-success editable" checked={revisados.has(g.id)} onChange={e => marcarRevisado(g.id, e.target.checked)}
+                      aria-label={`Revisado ${titulo(g.nombre)}`} title={revisados.has(g.id) ? 'Revisado en este pedido. Clic para quitarlo.' : 'Marcar como revisado'} /></td>
+                </tr>);
+            })}
+          </tbody>
+        </table>
+        {!lista.length && <div className="p-10 text-center opacity-60">No hay modelos con estos filtros. <button className="btn btn-link btn-sm" onClick={() => { limpiarTodo(); setRapido('Todos'); }}>Quitar filtros</button></div>}
+      </div>
+      {abierto && <PopFiltro key={abierto.col} titulo={TITULOS[abierto.col]} numerico={NUMERICAS.has(abierto.col)} ancla={abierto.ancla}
+        valores={base.filter(x => pasaTodo(x, abierto.col)).map(x => valor(abierto.col, x))} filtro={filtros[abierto.col]}
+        onFiltro={f => cambiarFiltro(abierto.col, f)} onOrden={dir => setOrden({ col: abierto.col, dir })} onCerrar={cerrar} />}
+    </main>
+  );
+}

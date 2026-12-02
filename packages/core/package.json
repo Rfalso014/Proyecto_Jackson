@@ -1,0 +1,24 @@
+{
+  "name": "@baldera/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./calculo": "./src/calculo.ts",
+    "./colores": "./src/colores.ts",
+    "./tipos": "./src/tipos.ts",
+    "./pedido-ui": "./src/pedido-ui.ts",
+    "./precios": "./src/precios.ts",
+    "./lista-foto": "./src/lista-foto.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  }
+}

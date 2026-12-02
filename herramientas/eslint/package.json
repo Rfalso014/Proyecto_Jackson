@@ -1,0 +1,13 @@
+{
+  "name": "herramientas-eslint",
+  "private": true,
+  "description": "ESLint aparte: typescript-eslint todavía no acepta TypeScript 7 (el de la app), así que aquí usa su propio TypeScript solo para leer el código.",
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
+    "typescript": ">=5.9 <6.1",
+    "typescript-eslint": "^8.74.0"
+  }
+}

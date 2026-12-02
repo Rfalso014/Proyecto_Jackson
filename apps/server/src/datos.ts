@@ -1,0 +1,450 @@
+/* Acceso a datos: semilla, tiendas, rutas, cargas, análisis y pedidos. Todas las consultas son parametrizadas. */
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  agrupar, combinar, conCantidadesTraslado, conDecisionesParado, conPerfil, conSustitutos, crearFnRuta, leerReporte, perteneceAModulo, repartoAuto,
+  type Analisis, type CantidadTraslado, type DecisionParado, type ParadoDesde, type Contexto, type LineaPedido, type Modulo, type Pedido, type Tienda, type Zona,
+} from '@baldera/core';
+import type { Db } from './db.ts';
+import * as H from './habitos.ts';
+
+const aqui = dirname(fileURLToPath(import.meta.url));
+const ORDEN_ZONA: Record<string, number> = { 'Almacén': 0, Metro: 1, Norte: 2 };
+
+/* ---------------- semilla ---------------- */
+export async function sembrar(db: Db) {
+  const [{ n }] = await db.q<{ n: number }>('select count(*)::int as n from tiendas');
+  if (n > 0) return;
+  const tiendas = JSON.parse(readFileSync(join(aqui, '../semilla/tiendas.json'), 'utf-8')) as (Omit<Tienda, 'id'> & { direccion?: string; link?: string })[];
+  const { rutas, fuente } = JSON.parse(readFileSync(join(aqui, '../semilla/rutas.json'), 'utf-8')) as { fuente: string; rutas: { a: string; b: string; seg: number; m: number; geo: unknown }[] };
+  await db.tx(async q => {
+    for (const t of tiendas) await q(
+      'insert into tiendas (erp, alias, corto, zona, ciudad, lat, lng, activa, especial, direccion, link) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+      [t.erp, t.alias, t.corto, t.zona, t.ciudad, t.lat, t.lng, t.activa, t.especial, t.direccion ?? null, t.link ?? null]);
+    const ids = new Map((await q<{ id: number; erp: string }>('select id, erp from tiendas')).map(r => [r.erp, r.id]));
+    for (const r of rutas) {
+      const a = ids.get(r.a), b = ids.get(r.b); if (!a || !b) continue;
+      await q('insert into rutas (a, b, seg, m, geo, fuente) values ($1,$2,$3,$4,$5,$6) on conflict do nothing', [a, b, r.seg, r.m, JSON.stringify(r.geo), fuente]);
+    }
+  });
+  console.log(`Semilla: ${tiendas.length} tiendas y ${rutas.length} rutas.`);
+}
+
+/* ---------------- tiendas y rutas ---------------- */
+export async function tiendas(db: Db): Promise<Tienda[]> {
+  const rows = await db.q<Tienda & { zona: Zona }>('select id, erp, alias, corto, zona, ciudad, lat, lng, activa, especial, direccion from tiendas');
+  return rows.sort((a, b) => (ORDEN_ZONA[a.zona] ?? 9) - (ORDEN_ZONA[b.zona] ?? 9) || a.corto.localeCompare(b.corto, 'es'));
+}
+export async function rutas(db: Db, conGeo = false) {
+  return db.q<{ a: number; b: number; seg: number; m: number; geo?: [number, number][] }>(`select a, b, seg, m${conGeo ? ', geo' : ''} from rutas`);
+}
+
+/* ---------------- cargas ---------------- */
+export interface NuevaCarga {
+  modulo: Modulo; desde: string | null; hasta: string | null; dias: number;
+  ventas: { nombre: string; datos: Uint8Array }; existencia: { nombre: string; datos: Uint8Array };
+  /** lo que se confirmó antes de cargar (quitar "Verificar", Origen = Claro…) */
+  revision?: Record<string, boolean> | null;
+  /** false = llegó sola (bot o carpeta de entrada): queda en espera hasta «Colocar los nuevos» */
+  colocada?: boolean;
+  origen?: string | null;
+}
+export async function guardarCarga(db: Db, c: NuevaCarga) {
+  const T = await tiendas(db);
+  const rv0 = leerReporte(c.ventas.datos), re0 = leerReporte(c.existencia.datos);
+  // Equipos propios = artículos que empiezan con "EP"; Claro = los demás, menos lo que ya es de Accesorios;
+  // Accesorios = todo lo del reporte que se sube en Accesorios. Lo del otro módulo no se usa.
+  const deAcc = c.modulo === 'claro' ? new Set((await db.q<{ codigo: string }>(`select codigo from articulos where modulo = 'acc'`)).map(r => r.codigo)) : new Set<string>();
+  const entra = (f: { codigo: string; nombre: string }) => perteneceAModulo(f.nombre, c.modulo) && !deAcc.has(f.codigo);
+  const rv = { ...rv0, filas: rv0.filas.filter(entra) };
+  const re = { ...re0, filas: re0.filas.filter(entra) };
+  const deAccesorios = new Set([...rv0.filas, ...re0.filas].filter(f => deAcc.has(f.codigo)).map(f => f.codigo)).size;
+  const deOtroModulo = re0.filas.length - re.filas.length - re0.filas.filter(f => deAcc.has(f.codigo)).length;
+  const catalogo = new Set((await db.q<{ codigo: string }>('select codigo from articulos where modulo = $1', [c.modulo])).map(r => r.codigo));
+  const ignorar = (await db.q<{ nombre: string }>('select nombre from columnas_ignoradas')).map(r => r.nombre);
+  const comb = combinar(rv, re, T, catalogo, ignorar);
+  if (!comb.articulos.length) throw new Error(c.modulo === 'ep'
+    ? 'El archivo de existencia no tiene artículos de Equipos propios (los que empiezan con "EP"). ¿Elegiste el módulo correcto?'
+    : c.modulo === 'claro' ? (deAccesorios ? `Todo lo que trae el archivo es de Equipos propios ("EP") o ya está en Accesorios (${deAccesorios} artículos). ¿Elegiste el módulo correcto?` : 'El archivo de existencia solo tiene artículos "EP" (Equipos propios). ¿Elegiste el módulo correcto?')
+    : 'El archivo de existencia no tiene artículos. ¿Elegiste los archivos correctos?');
+  const resumen = {
+    articulos: comb.articulos.length, deOtroModulo, deAccesorios, revision: c.revision ?? null, desconocidas: comb.desconocidas, ignoradasVentas: comb.ignoradasVentas,
+    vendidosSinExistencia: comb.vendidosSinExistencia, totales: comb.totales,
+    periodoDetectado: rv.periodo ?? re.periodo, tiendasEnExistencia: re.columnas.length,
+  };
+  let enUso = true;
+  const id = await db.tx(async q => {
+    // la primera vez (el módulo no tiene datos) lo que llega se usa ya: no hay nada que reemplazar
+    const colocada = c.colocada !== false || !(await q<{ n: number }>('select 1 as n from cargas where modulo = $1 and colocada limit 1', [c.modulo])).length;
+    enUso = colocada;
+    // en espera solo queda la más nueva de cada módulo: la anterior que no se colocó ya no sirve
+    if (!colocada) await q('delete from cargas where modulo = $1 and not colocada', [c.modulo]);
+    const [{ id }] = await q<{ id: number }>(
+      `insert into cargas (modulo, desde, hasta, dias, nombre_ventas, nombre_existencia, archivo_ventas, archivo_existencia, resumen, colocada, origen)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id`,
+      [c.modulo, c.desde, c.hasta, c.dias, c.ventas.nombre, c.existencia.nombre, c.ventas.datos, c.existencia.datos, JSON.stringify(resumen), colocada, c.origen ?? null]);
+    const filas: unknown[][] = [];
+    for (const [codigo, porTienda] of Object.entries(comb.datos)) for (const [tid, [v, e]] of Object.entries(porTienda)) if (v || e) filas.push([id, codigo, +tid, v, e]);
+    for (let k = 0; k < filas.length; k += 400) {
+      const parte = filas.slice(k, k + 400);
+      await q(`insert into carga_filas (carga_id, codigo, tienda_id, v, e) values ${parte.map((_, j) => `($${j * 5 + 1},$${j * 5 + 2},$${j * 5 + 3},$${j * 5 + 4},$${j * 5 + 5})`).join(',')}`, parte.flat());
+    }
+    for (const a of comb.articulos) await q(
+      `insert into articulos (modulo, codigo, nombre) values ($1,$2,$3) on conflict (modulo, codigo) do update set nombre = excluded.nombre, visto = now()`,
+      [c.modulo, a.codigo, a.nombre]);
+    await q('insert into eventos (tipo, modulo, detalle) values ($1,$2,$3)', [colocada ? 'carga' : 'carga_en_espera', c.modulo, JSON.stringify({ id, ...resumen })]);
+    return id;
+  });
+  return { id, resumen, colocada: enUso };
+}
+
+export async function listarCargas(db: Db, modulo: Modulo) {
+  return db.q(`select id, creado, desde::text as desde, hasta::text as hasta, dias, nombre_ventas, nombre_existencia, resumen from cargas where modulo = $1 and colocada order by creado desc limit 50`, [modulo]);
+}
+
+/* ---------------- análisis ---------------- */
+export async function analisis(db: Db, modulo: Modulo, cob: number, cargaId?: number): Promise<Analisis> {
+  const T = await tiendas(db);
+  const [carga] = cargaId
+    ? await db.q<{ id: number; creado: string; desde: string | null; hasta: string | null; dias: number; resumen: { vendidosSinExistencia?: string[] } }>('select id, creado, desde::text, hasta::text, dias, resumen from cargas where id = $1 and modulo = $2', [cargaId, modulo])
+    : await db.q<{ id: number; creado: string; desde: string | null; hasta: string | null; dias: number; resumen: { vendidosSinExistencia?: string[] } }>('select id, creado, desde::text, hasta::text, dias, resumen from cargas where modulo = $1 and colocada order by creado desc limit 1', [modulo]);
+  if (!carga) return { modulo, cargaId: null, creado: null, desde: null, hasta: null, dias: 30, cobertura: cob, tiendas: T, modelos: [], vendidosSinExistencia: [], sustitutos: [] };
+  const filas = await db.q<{ codigo: string; tienda_id: number; v: string; e: string }>('select codigo, tienda_id, v, e from carga_filas where carga_id = $1', [carga.id]);
+  const nombres = new Map((await db.q<{ codigo: string; nombre: string }>('select codigo, nombre from articulos where modulo = $1', [modulo])).map(r => [r.codigo, r.nombre]));
+  const manual = Object.fromEntries((await db.q<{ codigo: string; base: string }>('select codigo, base from grupos_manual where modulo = $1', [modulo])).map(r => [r.codigo, r.base]));
+  const desc = new Set((await db.q<{ codigo: string }>('select codigo from descontinuados where modulo = $1', [modulo])).map(r => r.codigo));
+  const porCodigo = new Map<string, Record<number, [number, number]>>();
+  for (const f of filas) { const d = porCodigo.get(f.codigo) ?? {}; d[f.tienda_id] = [Number(f.v), Number(f.e)]; porCodigo.set(f.codigo, d); }
+  const arts = [...porCodigo].map(([codigo, datos]) => ({ codigo, nombre: nombres.get(codigo) ?? codigo, datos }));
+  return {
+    modulo, cargaId: carga.id, creado: carga.creado, desde: carga.desde, hasta: carga.hasta, dias: carga.dias, cobertura: cob,
+    tiendas: T, modelos: agrupar(arts, T, manual, desc), vendidosSinExistencia: carga.resumen?.vendidosSinExistencia ?? [],
+    sustitutos: await gruposSustitutos(db, modulo),
+    traslados: await cantidadesTraslado(db, modulo, carga.id),
+    paradosDesde: await paradosDesde(db, modulo, carga, filas),
+    decisionesParado: await db.q<DecisionParado>('select codigo, tienda_id as tienda, accion, destino_id as destino from parado_decisiones where modulo = $1 and carga_id = $2', [modulo, carga.id]),
+    perfil: await H.perfil(db, modulo, carga, cob, arts),
+  };
+}
+
+/** Para cada parado de la carga (no vendió y tiene), cuántas cargas seguidas lleva así y desde qué fecha. */
+async function paradosDesde(db: Db, modulo: Modulo, carga: { id: number; creado: string; desde: string | null }, filas: { codigo: string; tienda_id: number; v: string; e: string }[]): Promise<ParadoDesde[]> {
+  const actuales = filas.filter(f => Number(f.v) <= 0 && Number(f.e) > 0);
+  if (!actuales.length) return [];
+  const previas = await db.q<{ id: number; desde: string | null }>('select id, desde::text as desde from cargas where modulo = $1 and colocada and creado < $2 order by creado desc limit 24', [modulo, carga.creado]);
+  const hay = new Set<string>();
+  if (previas.length) {
+    const ids = previas.map(p => p.id);
+    for (const f of await db.q<{ carga_id: number; codigo: string; tienda_id: number }>(
+      `select carga_id, codigo, tienda_id from carga_filas where carga_id in (${ids.map((_, k) => '$' + (k + 1)).join(',')}) and v <= 0 and e > 0`, ids)) hay.add(`${f.carga_id}|${f.codigo}|${f.tienda_id}`);
+  }
+  return actuales.map(f => {
+    let cargas = 1, desde = carga.desde;
+    for (const p of previas) { if (!hay.has(`${p.id}|${f.codigo}|${f.tienda_id}`)) break; cargas++; desde = p.desde ?? desde; }
+    return { codigo: f.codigo, tienda: f.tienda_id, desde, cargas };
+  });
+}
+
+/** accion null = deshacer la decisión */
+export async function decidirParado(db: Db, modulo: Modulo, cargaId: number, d: { codigo: string; tienda: number; accion: 'mover' | 'dejar' | null; destino: number | null }) {
+  const [carga] = await db.q<{ id: number }>('select id from cargas where id = $1 and modulo = $2', [cargaId, modulo]);
+  if (!carga) throw Object.assign(new Error('Carga no encontrada'), { statusCode: 404 });
+  if (!d.accion) await db.q('delete from parado_decisiones where modulo = $1 and carga_id = $2 and codigo = $3 and tienda_id = $4', [modulo, cargaId, d.codigo, d.tienda]);
+  else await db.q(`insert into parado_decisiones (modulo, carga_id, codigo, tienda_id, accion, destino_id) values ($1,$2,$3,$4,$5,$6)
+    on conflict (modulo, carga_id, codigo, tienda_id) do update set accion = excluded.accion, destino_id = excluded.destino_id`, [modulo, cargaId, d.codigo, d.tienda, d.accion, d.accion === 'mover' ? d.destino : null]);
+  return db.q<DecisionParado>('select codigo, tienda_id as tienda, accion, destino_id as destino from parado_decisiones where modulo = $1 and carga_id = $2', [modulo, cargaId]);
+}
+
+/** Quiebres de cada carga (las últimas 24): tiendas afectadas, equipos en cero y qué código en qué tienda. */
+export async function historicoQuiebres(db: Db, modulo: Modulo) {
+  const normales = new Set((await tiendas(db)).filter(t => t.activa && !t.especial && t.zona !== 'Almacén').map(t => t.id));
+  const cargas = (await db.q<{ id: number; creado: string; desde: string | null; hasta: string | null }>(
+    'select id, creado, desde::text as desde, hasta::text as hasta from cargas where modulo = $1 and colocada order by creado desc limit 24', [modulo])).reverse();
+  if (!cargas.length) return [];
+  const ids = cargas.map(c => c.id);
+  const filas = await db.q<{ carga_id: number; codigo: string; tienda_id: number }>(
+    `select carga_id, codigo, tienda_id from carga_filas where carga_id in (${ids.map((_, k) => '$' + (k + 1)).join(',')}) and v > 0 and e <= 0`, ids);
+  return cargas.map(c => {
+    const pares = filas.filter(f => f.carga_id === c.id && normales.has(f.tienda_id)).map(f => [f.codigo, f.tienda_id] as [string, number]);
+    return { id: c.id, creado: c.creado, desde: c.desde, hasta: c.hasta, equipos: pares.length, tiendasAfectadas: new Set(pares.map(p => p[1])).size, pares };
+  });
+}
+
+export async function contexto(db: Db, an: Analisis): Promise<Contexto> {
+  const ctx = conSustitutos({ tiendas: an.tiendas, dias: an.dias, cob: an.cobertura, ruta: crearFnRuta(an.tiendas, await rutas(db)) }, an.modelos, an.sustitutos);
+  return conPerfil(conDecisionesParado(conCantidadesTraslado(ctx, an.traslados), an.decisionesParado), an.perfil);
+}
+
+/* ---------------- cantidades de traslado cambiadas a mano ---------------- */
+export async function cantidadesTraslado(db: Db, modulo: Modulo, cargaId: number): Promise<CantidadTraslado[]> {
+  return db.q<CantidadTraslado>('select codigo, de_id as de, a_id as a, cantidad from traslado_cantidades where modulo = $1 and carga_id = $2', [modulo, cargaId]);
+}
+/** cantidad null = volver a la sugerida */
+export async function guardarCantidadTraslado(db: Db, modulo: Modulo, cargaId: number, c: { codigo: string; de: number; a: number; cantidad: number | null }) {
+  const [carga] = await db.q<{ id: number }>('select id from cargas where id = $1 and modulo = $2', [cargaId, modulo]);
+  if (!carga) throw Object.assign(new Error('Carga no encontrada'), { statusCode: 404 });
+  if (c.cantidad == null) await db.q('delete from traslado_cantidades where modulo = $1 and carga_id = $2 and codigo = $3 and de_id = $4 and a_id = $5', [modulo, cargaId, c.codigo, c.de, c.a]);
+  else await db.q(`insert into traslado_cantidades (modulo, carga_id, codigo, de_id, a_id, cantidad) values ($1,$2,$3,$4,$5,$6)
+    on conflict (modulo, carga_id, codigo, de_id, a_id) do update set cantidad = excluded.cantidad`, [modulo, cargaId, c.codigo, c.de, c.a, c.cantidad]);
+  return cantidadesTraslado(db, modulo, cargaId);
+}
+
+/* ---------------- pedidos ---------------- */
+export async function pedidoActual(db: Db, modulo: Modulo): Promise<Pedido> {
+  let [p] = await db.q<{ id: number; estado: string }>(`select id, estado from pedidos where modulo = $1 and estado = 'borrador' order by creado desc limit 1`, [modulo]);
+  if (!p) [p] = await db.q<{ id: number; estado: string }>(`insert into pedidos (modulo) values ($1) returning id, estado`, [modulo]);
+  return leerPedido(db, p.id, modulo);
+}
+export async function leerPedido(db: Db, id: number, modulo: Modulo): Promise<Pedido> {
+  const [p] = await db.q<{ id: number; estado: 'borrador' | 'enviado' }>('select id, estado from pedidos where id = $1 and modulo = $2', [id, modulo]);
+  if (!p) throw Object.assign(new Error('Pedido no encontrado'), { statusCode: 404 });
+  const lineas = await db.q<LineaPedido>('select codigo, cantidad, origen, reparto, disponible from pedido_lineas where pedido_id = $1 order by codigo', [id]);
+  const revisados = (await db.q<{ modelo_id: string }>('select modelo_id from pedido_revisados where pedido_id = $1', [id])).map(r => r.modelo_id);
+  return { id: p.id, modulo, estado: p.estado, lineas, revisados };
+}
+export async function guardarLineas(db: Db, modulo: Modulo, lineas: LineaPedido[]): Promise<Pedido> {
+  const p = await pedidoActual(db, modulo);
+  await db.tx(async q => {
+    await q('delete from pedido_lineas where pedido_id = $1', [p.id]);
+    for (const l of lineas) if (l.cantidad > 0) await q('insert into pedido_lineas (pedido_id, codigo, cantidad, origen, reparto, disponible) values ($1,$2,$3,$4,$5,$6)',
+      [p.id, l.codigo, Math.round(l.cantidad), l.origen, l.reparto ? JSON.stringify(l.reparto) : null, l.disponible ?? null]);
+    await q('update pedidos set actualizado = now() where id = $1', [p.id]);
+  });
+  return leerPedido(db, p.id!, modulo);
+}
+/** Marca (o desmarca) un modelo como revisado en el pedido en curso. */
+export async function marcarRevisado(db: Db, modulo: Modulo, modeloId: string, valor: boolean) {
+  const p = await pedidoActual(db, modulo);
+  if (valor) await db.q('insert into pedido_revisados (pedido_id, modelo_id) values ($1,$2) on conflict do nothing', [p.id, modeloId]);
+  else await db.q('delete from pedido_revisados where pedido_id = $1 and modelo_id = $2', [p.id, modeloId]);
+  return (await db.q<{ modelo_id: string }>('select modelo_id from pedido_revisados where pedido_id = $1', [p.id])).map(r => r.modelo_id);
+}
+/** Reparto por tienda (ids) de cada línea: el guardado a mano o, si no hay, el sugerido con la carga indicada. */
+async function repartoResuelto(db: Db, modulo: Modulo, lineas: LineaPedido[], cargaId: number | undefined, cob: number) {
+  const pendientes = lineas.filter(l => !l.reparto);
+  if (!pendientes.length) return new Map(lineas.map(l => [l.codigo, l.reparto as Record<string, number>]));
+  const an = await analisis(db, modulo, cob, cargaId), ctx = await contexto(db, an);
+  const out = new Map<string, Record<string, number>>();
+  for (const l of lineas) {
+    if (l.reparto) { out.set(l.codigo, l.reparto); continue; }
+    const g = an.modelos.find(m => m.variantes.some(v => v.codigo === l.codigo)), v = g?.variantes.find(x => x.codigo === l.codigo);
+    const r: Record<string, number> = {};
+    if (g && v) for (const [i, n] of Object.entries(repartoAuto(ctx, g, v.color, l.cantidad))) if (n > 0) r[String(an.tiendas[+i].id)] = n;
+    out.set(l.codigo, r);
+  }
+  return out;
+}
+
+export type PreciosEnvio = Record<string, { fuente: string; precio: number }[]>;
+export async function marcarEnviado(db: Db, modulo: Modulo, id: number, cob = 15, precios: PreciosEnvio = {}) {
+  // se guarda el reparto tal como quedó, para que el historial de envíos no cambie con cargas nuevas
+  const p = await leerPedido(db, id, modulo);
+  // repartos cambiados a mano: de ahí aprende la app cómo repartes (solo la primera vez que se marca enviado)
+  const aMano = p.estado !== 'enviado' ? p.lineas.filter((l): l is LineaPedido & { reparto: Record<string, number> } => !!l.reparto) : [];
+  if (aMano.length) await H.aprenderDePedido(db, modulo, id, aMano, await analisis(db, modulo, cob));
+  if (p.estado !== 'enviado' && p.lineas.some(l => !l.reparto)) {
+    const rep = await repartoResuelto(db, modulo, p.lineas, undefined, cob);
+    for (const l of p.lineas) if (!l.reparto) await db.q('update pedido_lineas set reparto = $3 where pedido_id = $1 and codigo = $2', [id, l.codigo, JSON.stringify(rep.get(l.codigo) ?? {})]);
+  }
+  // el nombre y los precios de cada artículo en ese momento (lista del ERP y suplidores), para el registro
+  if (p.estado !== 'enviado') for (const l of p.lineas) {
+    const [a] = await db.q<{ nombre: string }>('select nombre from articulos where modulo = $1 and codigo = $2', [modulo, l.codigo]);
+    const [e] = await db.q<{ importe: number }>('select importe::float8 as importe from erp_precios where modulo = $1 and codigo = $2', [modulo, l.codigo]);
+    const sup = (Array.isArray(precios[l.codigo]) ? precios[l.codigo] : []).slice(0, 12)
+      .map(x => ({ fuente: String(x?.fuente ?? '').slice(0, 80), precio: Math.round(Number(x?.precio) || 0) })).filter(x => x.fuente && x.precio > 0)
+      .sort((x, y) => x.precio - y.precio);
+    await db.q('update pedido_lineas set nombre = $3, precios = $4 where pedido_id = $1 and codigo = $2', [id, l.codigo, a?.nombre ?? null, JSON.stringify({ erp: e?.importe ?? null, suplidores: sup })]);
+  }
+  await db.q(`update pedidos set estado = 'enviado', enviado = now() where id = $1 and modulo = $2`, [id, modulo]);
+  await db.q('insert into eventos (tipo, modulo, detalle) values ($1,$2,$3)', ['pedido_enviado', modulo, JSON.stringify({ id })]);
+}
+/* ---------------- datos nuevos en espera ---------------- */
+export interface CargaEnEspera { id: number; modulo: Modulo; creado: string; desde: string | null; hasta: string | null; dias: number; origen: string | null;
+  articulos: number; vendidas: number; existencia: number; actual: { desde: string | null; hasta: string | null; creado: string } | null }
+/** Lo que llegó solo y espera «Colocar los nuevos» (una carga por módulo como mucho). */
+export async function cargasEnEspera(db: Db): Promise<CargaEnEspera[]> {
+  const rows = await db.q<{ id: number; modulo: Modulo; creado: string; desde: string | null; hasta: string | null; dias: number; origen: string | null; resumen: { articulos?: number; totales?: { ventas?: number; existencia?: number } } }>(
+    'select id, modulo, creado, desde::text as desde, hasta::text as hasta, dias, origen, resumen from cargas where not colocada order by creado desc');
+  const out: CargaEnEspera[] = [];
+  for (const r of rows) {
+    const [actual] = await db.q<{ desde: string | null; hasta: string | null; creado: string }>(
+      'select desde::text as desde, hasta::text as hasta, creado from cargas where modulo = $1 and colocada order by creado desc limit 1', [r.modulo]);
+    out.push({ id: r.id, modulo: r.modulo, creado: r.creado, desde: r.desde, hasta: r.hasta, dias: r.dias, origen: r.origen,
+      articulos: r.resumen?.articulos ?? 0, vendidas: r.resumen?.totales?.ventas ?? 0, existencia: r.resumen?.totales?.existencia ?? 0, actual: actual ?? null });
+  }
+  return out;
+}
+/** La pone como la carga en uso: pasa a ser la más nueva y la que había queda en el histórico. */
+export async function colocarCarga(db: Db, id: number) {
+  const [c] = await db.q<{ modulo: Modulo }>('update cargas set colocada = true, creado = now() where id = $1 and not colocada returning modulo', [id]);
+  if (!c) throw Object.assign(new Error('Esa carga ya se colocó o ya no existe.'), { statusCode: 404 });
+  await db.q('insert into eventos (tipo, modulo, detalle) values ($1,$2,$3)', ['carga_colocada', c.modulo, JSON.stringify({ id })]);
+  return c.modulo;
+}
+export async function descartarCarga(db: Db, id: number) {
+  await db.q('delete from cargas where id = $1 and not colocada', [id]);
+}
+
+/* ---------------- historial de envíos y ventas ---------------- */
+/** Pedidos enviados (y el que está en curso) con lo que va a cada tienda. */
+export async function historicoEnvios(db: Db, modulo: Modulo, cob: number) {
+  const pedidos = await db.q<{ id: number; estado: 'borrador' | 'enviado'; enviado: string | null; actualizado: string }>(
+    `select id, estado, enviado, actualizado from pedidos where modulo = $1 and (estado = 'enviado' or id = (select max(id) from pedidos where modulo = $1 and estado = 'borrador')) order by coalesce(enviado, actualizado)`, [modulo]);
+  const cargas = await db.q<{ id: number; creado: string }>('select id, creado from cargas where modulo = $1 and colocada order by creado', [modulo]);
+  const out = [];
+  for (const p of pedidos) {
+    const lineas = await db.q<LineaPedido>('select codigo, cantidad, origen, reparto, disponible from pedido_lineas where pedido_id = $1', [p.id]);
+    if (!lineas.length || !cargas.length) continue;
+    const fecha = p.enviado ?? p.actualizado;
+    // para los enviados viejos sin reparto guardado: el sugerido con la carga que había cuando se envió
+    const carga = [...cargas].reverse().find(c => new Date(c.creado) <= new Date(fecha)) ?? cargas[0];
+    const rep = await repartoResuelto(db, modulo, lineas, carga.id, cob);
+    out.push({ id: p.id, estado: p.estado, fecha, lineas: lineas.map(l => ({ codigo: l.codigo, cantidad: l.cantidad, reparto: rep.get(l.codigo) ?? {} })) });
+  }
+  return out;
+}
+/** Ventas de cada carga, por tienda (para ver cómo crece la venta por día). */
+export async function historicoVentas(db: Db, modulo: Modulo) {
+  const cargas = (await db.q<{ id: number; creado: string; desde: string | null; hasta: string | null; dias: number }>(
+    'select id, creado, desde::text as desde, hasta::text as hasta, dias from cargas where modulo = $1 and colocada order by creado desc limit 36', [modulo])).reverse();
+  if (!cargas.length) return [];
+  const ids = cargas.map(c => c.id);
+  const filas = await db.q<{ carga_id: number; tienda_id: number; v: string }>(
+    `select carga_id, tienda_id, sum(greatest(v, 0)) as v from carga_filas where carga_id in (${ids.map((_, k) => '$' + (k + 1)).join(',')}) group by carga_id, tienda_id`, ids);
+  return cargas.map(c => {
+    const porTienda: Record<string, number> = {};
+    for (const f of filas) if (f.carga_id === c.id) porTienda[f.tienda_id] = Number(f.v);
+    return { ...c, total: Object.values(porTienda).reduce((a, b) => a + b, 0), porTienda };
+  });
+}
+
+export async function registrar(db: Db, tipo: string, modulo: string, detalle: unknown, usuario?: string) {
+  await db.q('insert into eventos (tipo, modulo, detalle, usuario) values ($1,$2,$3,$4)', [tipo, modulo, JSON.stringify(detalle), usuario ?? null]);
+}
+
+/* ---------------- registro de lo que se ha hecho ---------------- */
+export interface LineaRegistro { codigo: string; nombre: string | null; cantidad: number; origen: string; reparto: Record<string, number> | null; precios: { erp: number | null; suplidores: { fuente: string; precio: number }[] } | null }
+/** Lo hecho en la app, de lo más nuevo a lo más viejo. Las compras enviadas traen sus artículos, a qué tiendas fueron y sus precios. */
+export async function registro(db: Db, limite = 400) {
+  const eventos = await db.q<{ id: number; creado: string; tipo: string; modulo: string | null; usuario: string | null; detalle: Record<string, unknown> | null }>(
+    `select id, creado, tipo, nullif(modulo, '') as modulo, usuario, detalle from eventos where tipo not in ('login', 'respaldo', 'bot_config', 'bot_pausar', 'bot_continuar') order by creado desc, id desc limit $1`, [limite]);
+  const ids = [...new Set(eventos.filter(e => e.tipo === 'pedido_enviado').map(e => Number(e.detalle?.id)).filter(Number.isInteger))];
+  const pedidos: Record<number, { enviado: string | null; lineas: LineaRegistro[] }> = {};
+  if (ids.length) {
+    const ps = await db.q<{ id: number; enviado: string | null }>(`select id, enviado from pedidos where id = any($1::int[])`, [ids]);
+    for (const p of ps) pedidos[p.id] = { enviado: p.enviado, lineas: [] };
+    const ls = await db.q<LineaRegistro & { pedido_id: number }>(
+      `select l.pedido_id, l.codigo, coalesce(l.nombre, a.nombre) as nombre, l.cantidad, l.origen, l.reparto, l.precios
+       from pedido_lineas l join pedidos p on p.id = l.pedido_id left join articulos a on a.modulo = p.modulo and a.codigo = l.codigo
+       where l.pedido_id = any($1::int[]) order by l.cantidad desc`, [ids]);
+    for (const l of ls) { const { pedido_id, ...resto } = l; pedidos[pedido_id]?.lineas.push(resto); }
+  }
+  const tiendas = Object.fromEntries((await db.q<{ id: number; corto: string }>('select id, corto from tiendas')).map(t => [t.id, t.corto]));
+  return { eventos, pedidos, tiendas };
+}
+
+export async function listarPedidos(db: Db, modulo: Modulo) {
+  return db.q(`select p.id, p.estado, p.creado, p.actualizado, p.enviado,
+      coalesce(sum(l.cantidad), 0)::int as unidades, count(l.codigo)::int as lineas
+    from pedidos p left join pedido_lineas l on l.pedido_id = p.id
+    where p.modulo = $1 group by p.id order by p.creado desc limit 50`, [modulo]);
+}
+
+/* ---------------- sustitutos ---------------- */
+export async function gruposSustitutos(db: Db, modulo: Modulo): Promise<string[][]> {
+  const rows = await db.q<{ modelo_id: string; grupo: number }>('select modelo_id, grupo from sustitutos where modulo = $1 order by grupo', [modulo]);
+  const m = new Map<number, string[]>();
+  for (const r of rows) { const l = m.get(r.grupo) ?? []; l.push(r.modelo_id); m.set(r.grupo, l); }
+  return [...m.values()].filter(g => g.length > 1);
+}
+async function guardarGrupos(db: Db, modulo: Modulo, grupos: string[][]) {
+  await db.tx(async q => {
+    await q('delete from sustitutos where modulo = $1', [modulo]);
+    let n = 1;
+    for (const g of grupos.filter(x => x.length > 1)) { for (const id of g) await q('insert into sustitutos (modulo, modelo_id, grupo) values ($1,$2,$3)', [modulo, id, n]); n++; }
+  });
+}
+/** Une los grupos de a y b (si alguno ya tenía grupo, se juntan). */
+export async function unirSustitutos(db: Db, modulo: Modulo, a: string, b: string) {
+  if (a === b) return;
+  const gs = await gruposSustitutos(db, modulo);
+  const ga = gs.find(g => g.includes(a)) ?? [a], gb = gs.find(g => g.includes(b)) ?? [b];
+  const resto = gs.filter(g => g !== ga && g !== gb);
+  await guardarGrupos(db, modulo, [...resto, [...new Set([...ga, ...gb])]]);
+}
+export async function quitarSustituto(db: Db, modulo: Modulo, id: string) {
+  const gs = await gruposSustitutos(db, modulo);
+  await guardarGrupos(db, modulo, gs.map(g => g.filter(x => x !== id)));
+}
+
+/* ---------------- ajustes ---------------- */
+export async function ajustes(db: Db, modulo: Modulo) {
+  const [ultima] = await db.q<{ id: number; resumen: { desconocidas?: string[] } }>('select id, resumen from cargas where modulo = $1 and colocada order by creado desc limit 1', [modulo]);
+  const ignoradas = (await db.q<{ nombre: string }>('select nombre from columnas_ignoradas order by nombre')).map(r => r.nombre);
+  const T = await tiendas(db);
+  const conocidas = new Set(T.flatMap(t => [t.erp, ...t.alias].map(x => x.toUpperCase())));
+  return {
+    ultimaCarga: ultima?.id ?? null,
+    desconocidas: (ultima?.resumen?.desconocidas ?? []).filter(c => !ignoradas.includes(c) && !conocidas.has(c.toUpperCase())),
+    ignoradas,
+    manual: await db.q<{ codigo: string; base: string }>('select codigo, base from grupos_manual where modulo = $1 order by base', [modulo]),
+    descontinuados: (await db.q<{ codigo: string }>('select codigo from descontinuados where modulo = $1', [modulo])).map(r => r.codigo),
+  };
+}
+export async function asignarColumna(db: Db, nombre: string, destino: { tiendaId: number } | 'ignorar' | 'quitar') {
+  const n = nombre.trim().toUpperCase();
+  if (destino === 'ignorar') await db.q('insert into columnas_ignoradas (nombre) values ($1) on conflict do nothing', [n]);
+  else if (destino === 'quitar') { await db.q('delete from columnas_ignoradas where nombre = $1', [n]); await db.q('update tiendas set alias = array_remove(alias, $1)', [n]); }
+  else await db.q('update tiendas set alias = array_append(array_remove(alias, $1), $1) where id = $2', [n, destino.tiendaId]);
+}
+
+/** Vuelve a leer los archivos guardados de una carga con los ajustes actuales; crea una carga nueva. */
+/** Las cargas cuyas ventas bajó el bot sin fechas se guardaron con el período de la regla de entonces; al cambiar la
+ *  regla (por ejemplo a los «Meses» del ERP) se corrige el período de cada una según el día en que llegó. */
+export async function corregirPeriodoBot(db: Db, periodo: (dia: Date) => { desde: string; hasta: string }) {
+  const rows = await db.q<{ id: number; creado: string }>("select id, creado from cargas where origen = 'bot'");
+  for (const r of rows) {
+    const { desde, hasta } = periodo(new Date(r.creado));
+    const dias = Math.round((Date.parse(hasta) - Date.parse(desde)) / 86400_000) + 1;
+    await db.q('update cargas set desde = $2, hasta = $3, dias = $4 where id = $1', [r.id, desde, hasta, dias]);
+  }
+  return rows.length;
+}
+
+export async function reprocesar(db: Db, id: number) {
+  const [c] = await db.q<{ modulo: Modulo; desde: string | null; hasta: string | null; dias: number; nombre_ventas: string; nombre_existencia: string; archivo_ventas: Uint8Array; archivo_existencia: Uint8Array; resumen: { revision?: Record<string, boolean> | null } }>(
+    'select modulo, desde::text as desde, hasta::text as hasta, dias, nombre_ventas, nombre_existencia, archivo_ventas, archivo_existencia, resumen from cargas where id = $1', [id]);
+  if (!c) throw Object.assign(new Error('Carga no encontrada'), { statusCode: 404 });
+  return guardarCarga(db, { modulo: c.modulo, desde: c.desde, hasta: c.hasta, dias: c.dias, revision: c.resumen?.revision ?? null,
+    ventas: { nombre: c.nombre_ventas, datos: new Uint8Array(c.archivo_ventas) }, existencia: { nombre: c.nombre_existencia, datos: new Uint8Array(c.archivo_existencia) } });
+}
+
+/* ---------------- borrar datos (Ajustes → «Borrar datos») ---------------- */
+/** Qué se puede borrar. Las tiendas, sus rutas y los usuarios no se tocan nunca: son la base de la app. */
+export const PARTES_BORRABLES = {
+  reportes: 'Reportes cargados (ventas, existencia y lista de precios del ERP) y lo que sale de ellos',
+  pedidos: 'Pedidos y su historial de envíos',
+  precios: 'Suplidores, sus precios, las listas por foto, la papelera y lo que la app recuerda de «Por revisar»',
+  decisiones: 'Decisiones guardadas: grupos de colores, descontinuados, sustitutos y columnas ignoradas',
+  registro: 'Registro de eventos',
+  habitos: 'Reparto aprendido: tus distribuciones leídas, lo aprendido de los pedidos y las ventas por mes',
+} as const;
+export type ParteBorrable = keyof typeof PARTES_BORRABLES;
+
+export async function borrarDatos(db: Db, partes: ParteBorrable[]) {
+  const p = new Set(partes);
+  await db.tx(async q => {
+    if (p.has('pedidos')) await q('delete from pedidos');                                   // con sus líneas y revisados
+    if (p.has('reportes')) {
+      await q('delete from cargas');                                                          // con filas, traslados y decisiones de parados
+      await q('delete from articulos');
+      await q('delete from erp_precios'); await q('delete from erp_listas');
+    }
+    if (p.has('precios')) { await q('delete from precio_fuentes'); await q('delete from precio_memoria'); await q(`delete from papelera where tipo = 'suplidor'`); }   // con items, historial y listas por foto
+    if (p.has('decisiones')) for (const t of ['grupos_manual', 'descontinuados', 'sustitutos', 'columnas_ignoradas']) await q(`delete from ${t}`);
+    if (p.has('registro')) await q('delete from eventos');
+    if (p.has('habitos')) for (const t of ['reparto_habitos', 'ventas_mes', 'ventas_marca', 'marca_articulo']) await q(`delete from ${t}`);
+  });
+  if (!p.has('registro')) await registrar(db, 'datos_borrados', '', { partes });
+}

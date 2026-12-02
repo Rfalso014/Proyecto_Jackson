@@ -1,0 +1,14 @@
+# Servidor de rutas propio (OSRM) con el mapa de República Dominica (y Haití) de OpenStreetMap.
+# Antes de levantarlo hay que preparar el mapa una vez: powershell -File osrm\preparar-osrm.ps1
+# Luego:  docker compose -f osrm\docker-compose.yml up -d
+# Escucha solo en esta PC (127.0.0.1:5000); la app lo usa con OSRM_URL=http://localhost:5000 en app\.env
+services:
+  osrm:
+    image: osrm/osrm-backend:latest
+    container_name: asistente-osrm
+    command: osrm-routed --algorithm mld /data/haiti-and-domrep-latest.osrm
+    volumes:
+      - ./datos:/data:ro
+    ports:
+      - "127.0.0.1:5000:5000"
+    restart: unless-stopped
