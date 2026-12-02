@@ -146,7 +146,7 @@ La contraseña se escribe en la consola y no se muestra. Mínimo 10 caracteres, 
 ## Instalador y actualizaciones (InstalarAsistente.exe)
 Para instalar la app en la PC que hará de servidor, sin Node ni git. Hace falta internet y un **token de GitHub** con acceso de lectura a este repositorio (es privado).
 
-**Sacar el token** (una vez): en GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token. En «Repository access» elige solo `Proyecto_Jackson` y en «Permissions» pon **Contents: Read-only**. Copia el token (empieza por `github_pat_`); GitHub no lo vuelve a mostrar. Trátalo como una contraseña.
+**Sacar el token** (una vez): en GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token. En «Repository access» elige solo `Proyecto_Jackson` y en «Permissions» pon **Contents: Read-only**. Copia el token (empieza por «github_pat…»); GitHub no lo vuelve a mostrar. Trátalo como una contraseña.
 
 1. Copia `instalador\salida\InstalarAsistente.exe` a esa PC. El instalador es pequeño: el programa lo baja de la rama `update` al instalar, así siempre instala la última versión.
 2. Ábrelo. Elige la carpeta (por defecto `C:\Baldera\AsistenteCompras`) y pega el token en «Token de GitHub» (o elige con «Archivo…» un .txt que lo tenga). Al salir del campo dice si el token tiene acceso.
