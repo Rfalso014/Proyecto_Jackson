@@ -145,7 +145,7 @@ La contraseña se escribe en la consola y no se muestra. Mínimo 10 caracteres, 
 
 ## Instalador y actualizaciones (InstalarAsistente.exe)
 Para instalar la app en la PC que hará de servidor, sin Node ni git:
-1. Copia a esa PC `instalador\salida\InstalarAsistente.exe` y el archivo de la clave `Documentos\Asistente_clave_instalacion.txt`. **La clave es privada:** no la mandes por correo abierto ni la subas a ningún lado.
+1. Copia a esa PC `instalador\salida\InstalarAsistente.exe` y el archivo de texto de la clave, que `npm run publicar` deja en tu carpeta Documentos. **La clave es privada:** no la mandes por correo abierto ni la subas a ningún lado.
 2. Abre `InstalarAsistente.exe`. Elige la carpeta (por defecto `C:\Baldera\AsistenteCompras`) y la clave (botón «Archivo…»).
    - «Traer datos de»: opcional. Es la carpeta de la versión anterior (o su `data\pglite`), para no empezar de cero. Esa app debe estar apagada.
    - PostgreSQL: si ya está instalado, te pide la contraseña de `postgres` (no se guarda). Si no está, lo instala. Crea la base `asistente_compras` y pasa los datos.
