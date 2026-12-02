@@ -16,7 +16,8 @@
     "typecheck": "npm -w @baldera/core run typecheck && npm -w @baldera/server run typecheck && npm -w @baldera/web run typecheck",
     "usuarios": "npm -w @baldera/server run usuarios --",
     "respaldo": "powershell -ExecutionPolicy Bypass -File db/respaldo.ps1",
-    "pasar-a-postgres": "npm -w @baldera/server run pasar-a-postgres"
+    "pasar-a-postgres": "npm -w @baldera/server run pasar-a-postgres",
+    "publicar": "node herramientas/publicar.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

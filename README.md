@@ -143,6 +143,25 @@ La contraseña se escribe en la consola y no se muestra. Mínimo 10 caracteres, 
 - Se puede cambiar con variables en `.env`: `RESPALDO_HORA=22`, `RESPALDOS_MANTENER=30`, `RESPALDOS_DIR=...`, `RESPALDOS=no`.
 - Recomendado: copiar de vez en cuando la carpeta `respaldos` a otro disco o a la nube de la empresa.
 
+## Instalador y actualizaciones (InstalarAsistente.exe)
+Para instalar la app en la PC que hará de servidor, sin Node ni git:
+1. Copia a esa PC `instalador\salida\InstalarAsistente.exe` y el archivo de la clave `Documentos\Asistente_clave_instalacion.txt`. **La clave es privada:** no la mandes por correo abierto ni la subas a ningún lado.
+2. Abre `InstalarAsistente.exe`. Elige la carpeta (por defecto `C:\Baldera\AsistenteCompras`) y la clave (botón «Archivo…»).
+   - «Traer datos de»: opcional. Es la carpeta de la versión anterior (o su `data\pglite`), para no empezar de cero. Esa app debe estar apagada.
+   - PostgreSQL: si ya está instalado, te pide la contraseña de `postgres` (no se guarda). Si no está, lo instala. Crea la base `asistente_compras` y pasa los datos.
+   - Abre el puerto en el firewall (solo redes privadas o de dominio; Windows pide permiso de administrador).
+3. Al terminar abre la página y deja el **Panel del Asistente** en el escritorio. El panel arranca la app solo al iniciar sesión en Windows.
+
+**Panel:** Iniciar, Abrir la página, Reiniciar, Apagar, Respaldar ahora y Actualizar. Abajo muestra la dirección para las otras PC de la red.
+
+**Actualizar:** el panel baja `paquete/asistente.pkg` de la rama `update` del repositorio de GitHub. Antes de cambiar nada hace un respaldo de la base. Si la versión nueva no arranca, vuelve sola a la anterior. Nunca toca `data`, `respaldos`, `logs` ni `.env`. El repositorio es privado: la primera vez pide un token de GitHub de solo lectura (Settings → Developer settings → Fine-grained token → Contents: Read-only, solo este repositorio) y lo guarda en el Administrador de credenciales de Windows.
+
+**Publicar una versión nueva** (en esta PC, rama `update`, con todo guardado en git):
+```powershell
+npm run publicar
+```
+Compila la web y el panel, arma el paquete cifrado, rehace `instalador\salida\InstalarAsistente.exe` y sube el paquete a `origin/update`. Con `npm run publicar -- --sin-subir` solo arma el instalador para probar. `main` queda como la versión estable: cuando lo de `update` funcione bien, se une a `main`.
+
 ## Pasar a PostgreSQL (dejar la base de prueba)
 Hasta ahora, sin `.env`, la app guarda todo en la base de prueba `data\pglite`. Para pasarlo a PostgreSQL 18 de esta PC sin perder nada:
 1. Abre `db\crear-base.sql`, cambia `CAMBIA_ESTA_CONTRASEÑA` por una contraseña tuya y ejecútalo como `postgres` (te pide la contraseña de `postgres`):

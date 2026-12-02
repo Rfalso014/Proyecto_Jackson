@@ -11,3 +11,4 @@ scripts/node-ruta.txt
 bot/.venv/
 bot/**/__pycache__/
 ocr/__pycache__/
+instalador/salida/
