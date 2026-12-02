@@ -57,6 +57,10 @@ namespace Asistente
             t = (t ?? "").Replace("﻿", "").Replace("​", "").Trim().Trim('"', '\'', '“', '”', '«', '»').Trim();
             if (t.Length > 0 && t.Length < 260 && t.IndexOfAny(Path.GetInvalidPathChars()) < 0)
                 try { if (File.Exists(t)) t = File.ReadAllText(t).Replace("﻿", ""); } catch (Exception) { }
+            if (System.Text.RegularExpressions.Regex.IsMatch(t, @"(github_pat_|gh[pousr]_)[A-Za-z0-9_]{20,}"))
+                throw new InvalidDataException("Eso es una clave (token) de GitHub, no la clave de instalación. Aquí va la clave de instalación: "
+                    + "el archivo Asistente_clave_instalacion.txt (en Documentos de la PC donde se prepara el programa; su texto empieza por " + Prefijo + "). "
+                    + "El token de GitHub no hace falta para instalar; el panel lo pide la primera vez que pulses «Actualizar».");
             var junto = System.Text.RegularExpressions.Regex.Replace(t, @"\s+", "");
             var m = System.Text.RegularExpressions.Regex.Match(junto, @"asc1_([A-Za-z0-9+/]{43}=)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             if (!m.Success) m = System.Text.RegularExpressions.Regex.Match(t, @"(?<![A-Za-z0-9+/_])([A-Za-z0-9+/]{43}=)(?![A-Za-z0-9+/=])");

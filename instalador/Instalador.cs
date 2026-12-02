@@ -358,13 +358,13 @@ namespace Asistente
             carpeta.Text = raizInicial;
 
             var t = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 3, RowCount = 11 };
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110)); t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140)); t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
             foreach (var h in new[] { 58, 34, 34, 34, 18, 26, 26, 26, 26, 54 }) t.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
             t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             var intro = new Label { Text = "Instala el programa con todo lo que necesita (Node.js, sus librerías y PostgreSQL si hacen falta) y crea el acceso directo «" + Ajustes.Nombre + "» en el escritorio. Si ya estaba instalado, lo actualiza sin tocar los datos.", Dock = DockStyle.Fill, ForeColor = Tema.Apagado };
             t.Controls.Add(intro, 0, 0); t.SetColumnSpan(intro, 3);
             Fila(t, 1, "Carpeta", carpeta, elegir);
-            Fila(t, 2, "Clave", clave, buscar);
+            Fila(t, 2, "Clave de instalación", clave, buscar);
             Fila(t, 3, "Traer datos de", datos, elegirDatos);
             var ayuda = new Label { Text = "Opcional: la carpeta de la versión anterior (con data\\pglite), para no empezar de cero.", Dock = DockStyle.Fill, ForeColor = Tema.Apagado, Font = new Font("Segoe UI", 8.5f) };
             t.Controls.Add(ayuda, 1, 4); t.SetColumnSpan(ayuda, 2);
