@@ -22,7 +22,6 @@ namespace Asistente
         public const string Repo = "Rfalso014/Proyecto_Jackson";
         public const string Rama = "update";
         public const string RutaPaquete = "paquete/asistente.pkg";
-        public const string CredClave = "AsistenteCompras/PaqueteClave";
         public const string CredToken = "AsistenteCompras/GitHubToken";
         public const string CredAdminBd = "AsistenteCompras/PostgresAdmin";
         public const int PuertoPorDefecto = 5180;
@@ -30,94 +29,20 @@ namespace Asistente
         public const string Exe = "AsistentePanel.exe";
     }
 
-    /// <summary>AES-256-CBC + HMAC-SHA256 (cifrar y luego firmar). Sin la clave no se lee ni se puede falsificar.</summary>
+    /// <summary>El paquete es un .zip con el programa y su version.json. Lo protege el repositorio privado de GitHub:
+    /// sin un token con acceso no se puede bajar.</summary>
     static class Paquete
     {
-        static readonly byte[] Magia = Encoding.ASCII.GetBytes("ASC1");
-        const string Prefijo = "asc1_";
-
-        static byte[] Derivar(byte[] clave, string uso)
+        public static byte[] Comprobar(byte[] p)
         {
-            using (var h = new HMACSHA256(clave)) return h.ComputeHash(Encoding.ASCII.GetBytes(uso));
-        }
-
-        public static byte[] ClaveNueva()
-        {
-            var k = new byte[32];
-            using (var r = RandomNumberGenerator.Create()) r.GetBytes(k);
-            return k;
-        }
-
-        public static string ClaveATexto(byte[] k) { return Prefijo + Convert.ToBase64String(k); }
-
-        /// <summary>Acepta la clave como venga: el texto pegado (con o sin «asc1_», con comillas, espacios, saltos de línea
-        /// o una etiqueta delante) o la ruta de un archivo .txt que la tenga. Devuelve la clave limpia («asc1_…»).</summary>
-        public static string NormalizarClave(string t)
-        {
-            t = (t ?? "").Replace("﻿", "").Replace("​", "").Trim().Trim('"', '\'', '“', '”', '«', '»').Trim();
-            if (t.Length > 0 && t.Length < 260 && t.IndexOfAny(Path.GetInvalidPathChars()) < 0)
-                try { if (File.Exists(t)) t = File.ReadAllText(t).Replace("﻿", ""); } catch (Exception) { }
-            if (System.Text.RegularExpressions.Regex.IsMatch(t, @"(github_pat_|gh[pousr]_)[A-Za-z0-9_]{20,}"))
-                throw new InvalidDataException("Eso es una clave (token) de GitHub, no la clave de instalación. Aquí va la clave de instalación: "
-                    + "el archivo Asistente_clave_instalacion.txt (en Documentos de la PC donde se prepara el programa; su texto empieza por " + Prefijo + "). "
-                    + "El token de GitHub no hace falta para instalar; el panel lo pide la primera vez que pulses «Actualizar».");
-            var junto = System.Text.RegularExpressions.Regex.Replace(t, @"\s+", "");
-            var m = System.Text.RegularExpressions.Regex.Match(junto, @"asc1_([A-Za-z0-9+/]{43}=)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-            if (!m.Success) m = System.Text.RegularExpressions.Regex.Match(t, @"(?<![A-Za-z0-9+/_])([A-Za-z0-9+/]{43}=)(?![A-Za-z0-9+/=])");
-            if (!m.Success) throw new InvalidDataException(t.Length == 0
-                ? "Falta la clave: pégala o elige el archivo .txt con «Archivo…»."
-                : "Eso no parece la clave de instalación. Pega el texto que empieza por " + Prefijo + " o elige el archivo .txt de la clave con «Archivo…».");
-            return Prefijo + m.Groups[1].Value;
-        }
-
-        public static byte[] ClaveDeTexto(string t)
-        {
-            t = NormalizarClave(t);
-            byte[] k;
-            try { k = Convert.FromBase64String(t.Substring(Prefijo.Length)); }
-            catch (FormatException) { throw new InvalidDataException("La clave no tiene el formato correcto."); }
-            if (k.Length != 32) throw new InvalidDataException("La clave no tiene el largo correcto.");
-            return k;
-        }
-
-        public static byte[] Cifrar(byte[] datos, byte[] clave)
-        {
-            using (var aes = Aes.Create())
-            {
-                aes.KeySize = 256; aes.Mode = CipherMode.CBC; aes.Padding = PaddingMode.PKCS7;
-                aes.Key = Derivar(clave, "cifrar"); aes.GenerateIV();
-                byte[] cifrado;
-                using (var enc = aes.CreateEncryptor()) cifrado = enc.TransformFinalBlock(datos, 0, datos.Length);
-                using (var ms = new MemoryStream())
-                {
-                    ms.Write(Magia, 0, 4); ms.Write(aes.IV, 0, 16); ms.Write(cifrado, 0, cifrado.Length);
-                    byte[] firma;
-                    using (var h = new HMACSHA256(Derivar(clave, "firmar"))) firma = h.ComputeHash(ms.ToArray());
-                    ms.Write(firma, 0, 32);
-                    return ms.ToArray();
-                }
-            }
-        }
-
-        public static byte[] Descifrar(byte[] p, byte[] clave)
-        {
-            if (p.Length < 4 + 16 + 16 + 32 || !p.Take(4).SequenceEqual(Magia)) throw new InvalidDataException("El archivo no es un paquete del Asistente de Compras.");
-            byte[] firma;
-            using (var h = new HMACSHA256(Derivar(clave, "firmar"))) firma = h.ComputeHash(p, 0, p.Length - 32);
-            int dif = 0;
-            for (int i = 0; i < 32; i++) dif |= firma[i] ^ p[p.Length - 32 + i];
-            if (dif != 0) throw new InvalidDataException("La clave no es correcta o el paquete fue alterado. No se aplicó nada.");
-            using (var aes = Aes.Create())
-            {
-                aes.KeySize = 256; aes.Mode = CipherMode.CBC; aes.Padding = PaddingMode.PKCS7;
-                aes.Key = Derivar(clave, "cifrar");
-                var iv = new byte[16]; Array.Copy(p, 4, iv, 0, 16); aes.IV = iv;
-                using (var dec = aes.CreateDecryptor()) return dec.TransformFinalBlock(p, 20, p.Length - 20 - 32);
-            }
+            if (p == null || p.Length < 22 || p[0] != (byte)'P' || p[1] != (byte)'K')
+                throw new InvalidDataException("Lo descargado no es un paquete del Asistente de Compras. No se aplicó nada.");
+            Aplicacion.LeerManifiesto(p);
+            return p;
         }
     }
 
-    /// <summary>Administrador de credenciales de Windows: la clave del paquete y el permiso de GitHub no van a ningún archivo.</summary>
+    /// <summary>Administrador de credenciales de Windows: el token de GitHub no va a ningún archivo.</summary>
     static class Credenciales
     {
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -228,26 +153,65 @@ namespace Asistente
             return null;
         }
 
-        /// <summary>`pedirToken` se llama solo si no hay ninguna credencial que sirva (el repositorio es privado).</summary>
+        static IOException Explicar(WebException e)
+        {
+            var r = e.Response as HttpWebResponse;
+            if (r != null && r.StatusCode == HttpStatusCode.Unauthorized)
+                return new IOException("GitHub no acepta ese token: puede estar vencido, borrado o mal copiado.");
+            if (r != null && (r.StatusCode == HttpStatusCode.NotFound || r.StatusCode == HttpStatusCode.Forbidden))
+                return new IOException("Ese token no tiene acceso al repositorio " + Ajustes.Repo + ". Al crearlo, elige ese repositorio y el permiso «Contents: Read-only».");
+            return new IOException("No se pudo conectar con GitHub (" + e.Message + "). Revisa la conexión a internet.");
+        }
+
+        /// <summary>Acepta el token pegado (con comillas, espacios o texto alrededor) o la ruta de un .txt que lo tenga.</summary>
+        public static string LimpiarToken(string t)
+        {
+            t = (t ?? "").Replace("\uFEFF", "").Replace("\u200B", "").Trim().Trim('"', '\'', '\u201C', '\u201D', '\u00AB', '\u00BB').Trim();
+            if (t.Length > 0 && t.Length < 260 && t.IndexOfAny(Path.GetInvalidPathChars()) < 0)
+                try { if (File.Exists(t)) t = File.ReadAllText(t); } catch (Exception) { }
+            var m = System.Text.RegularExpressions.Regex.Match(t, @"github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,}");
+            if (m.Success) return m.Value;
+            t = t.Trim();
+            if (t.Length == 0) throw new InvalidDataException("Falta el token de GitHub.");
+            if (t.Length < 20 || System.Text.RegularExpressions.Regex.IsMatch(t, @"\s"))
+                throw new InvalidDataException("Eso no parece un token de GitHub (empiezan por github_pat_ o ghp_).");
+            return t;
+        }
+
+        /// <summary>Comprueba que el token entra al repositorio, sin bajar el paquete.</summary>
+        public static void ProbarToken(string token)
+        {
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            var r = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/" + Ajustes.Repo);
+            r.UserAgent = "AsistenteCompras-Panel"; r.Accept = "application/vnd.github+json"; r.Timeout = 30000;
+            r.Headers["Authorization"] = "Bearer " + token;
+            try { using (r.GetResponse()) { } }
+            catch (WebException e) { throw Explicar(e); }
+        }
+
+        public static byte[] BajarConToken(string token)
+        {
+            try { return Bajar(token); }
+            catch (WebException e) { throw Explicar(e); }
+        }
+
+        /// <summary>Prueba el token guardado en esta PC y el inicio de sesión de Git; `pedirToken` se llama solo si ninguno sirve.</summary>
         public static byte[] BajarPaquete(Func<string> pedirToken)
         {
-            var candidatos = new List<Func<string>> { () => Credenciales.Leer(Ajustes.CredToken), TokenDeGit, () => null };
+            var candidatos = new List<Func<string>> { () => Credenciales.Leer(Ajustes.CredToken), TokenDeGit };
             foreach (var c in candidatos)
             {
                 var t = c();
-                if (t == null && c != candidatos[2]) continue;
+                if (string.IsNullOrEmpty(t)) continue;
                 try { return Bajar(t); }
-                catch (WebException e) { if (!SinPermiso(e)) throw new IOException("No se pudo conectar con GitHub: " + e.Message); }
+                catch (WebException e) { if (!SinPermiso(e)) throw Explicar(e); }
             }
             var nuevo = pedirToken == null ? null : pedirToken();
-            if (string.IsNullOrWhiteSpace(nuevo)) throw new IOException("GitHub no da acceso al repositorio: hace falta una clave de acceso (token) de solo lectura.");
-            try
-            {
-                var d = Bajar(nuevo.Trim());
-                Credenciales.Guardar(Ajustes.CredToken, nuevo.Trim());
-                return d;
-            }
-            catch (WebException e) { throw new IOException("GitHub rechazó esa clave de acceso: " + e.Message); }
+            if (string.IsNullOrWhiteSpace(nuevo)) throw new IOException("Hace falta un token de GitHub con acceso de lectura al repositorio " + Ajustes.Repo + ".");
+            nuevo = LimpiarToken(nuevo);
+            var d = BajarConToken(nuevo);
+            Credenciales.Guardar(Ajustes.CredToken, nuevo);
+            return d;
         }
     }
 
@@ -526,10 +490,10 @@ namespace Asistente
     /// <summary>La actualización completa. Si la versión nueva no arranca, deja la anterior funcionando.</summary>
     static class Actualizar
     {
-        public static string Ejecutar(Servidor sv, byte[] paquete, byte[] clave, Action<string> log)
+        public static string Ejecutar(Servidor sv, byte[] paquete, Action<string> log)
         {
-            var zip = Paquete.Descifrar(paquete, clave);
-            log("Paquete verificado: la firma coincide.");
+            var zip = Paquete.Comprobar(paquete);
+            log("Paquete descargado y comprobado.");
             var nueva = Aplicacion.LeerManifiesto(zip);
             var actual = Aplicacion.LeerVersionLocal(sv.Raiz);
             if (nueva.Version == actual) { log("Ya tienes la última versión (" + actual + ")."); return null; }

@@ -204,18 +204,9 @@ namespace Asistente
 
         void HacerActualizacion()
         {
-            var texto = Credenciales.Leer(Ajustes.CredClave);
-            if (string.IsNullOrEmpty(texto))
-            {
-                texto = Pedido("Clave del paquete", "Pega la clave de instalación del Asistente de Compras (empieza por asc1_) o la ruta del archivo .txt que la tiene. Se guardará en el Administrador de credenciales de Windows.");
-                if (string.IsNullOrEmpty(texto)) { Log("Actualización cancelada."); return; }
-            }
-            texto = Paquete.NormalizarClave(texto);
-            var clave = Paquete.ClaveDeTexto(texto);
             Log("Descargando de GitHub (rama " + Ajustes.Rama + ")…");
-            var paquete = GitHub.BajarPaquete(() => Pedido("Acceso a GitHub", "El repositorio es privado. Escribe una clave de acceso (token) de GitHub con permiso de solo lectura. Se guardará en el Administrador de credenciales de Windows."));
-            var hecha = Actualizar.Ejecutar(sv, paquete, clave, Log);
-            Credenciales.Guardar(Ajustes.CredClave, texto);
+            var paquete = GitHub.BajarPaquete(() => Pedido("Token de GitHub", "El repositorio es privado. Pega un token de GitHub con permiso de solo lectura (o la ruta del .txt que lo tiene). Se guardará en el Administrador de credenciales de Windows."));
+            var hecha = Actualizar.Ejecutar(sv, paquete, Log);
             if (hecha != null) BeginInvoke((Action)(() => version.Text = Etiqueta()));
         }
 
@@ -331,31 +322,11 @@ namespace Asistente
             try
             {
                 // Órdenes sin ventana, para publicar, para el arranque al iniciar sesión y para las pruebas. Los secretos nunca se imprimen.
-                if (a.Contains("--generar-clave"))
-                {
-                    if (Credenciales.Leer(Ajustes.CredClave) != null) { log("La clave ya existía: no se cambió."); return 0; }
-                    var k = Paquete.ClaveATexto(Paquete.ClaveNueva());
-                    var destino = Argumento(a, "--generar-clave");
-                    if (File.Exists(destino)) throw new IOException("Ya existe " + destino);
-                    File.WriteAllText(destino, k + Environment.NewLine, Encoding.ASCII);
-                    Credenciales.Guardar(Ajustes.CredClave, k);
-                    log("Clave creada.");
-                    return 0;
-                }
-                if (a.Contains("--cifrar"))
-                {
-                    var c = Credenciales.Leer(Ajustes.CredClave);
-                    if (c == null) throw new IOException("No hay clave guardada: usa --generar-clave.");
-                    File.WriteAllBytes(Argumento(a, "--a"), Paquete.Cifrar(File.ReadAllBytes(Argumento(a, "--cifrar")), Paquete.ClaveDeTexto(c)));
-                    return 0;
-                }
                 if (a.Contains("--actualizar"))
                 {
-                    var c = Credenciales.Leer(Ajustes.CredClave);
-                    if (c == null) throw new IOException("No hay clave guardada.");
                     var desde = Argumento(a, "--desde");
                     var p = desde != null ? File.ReadAllBytes(desde) : GitHub.BajarPaquete(null);
-                    Actualizar.Ejecutar(sv, p, Paquete.ClaveDeTexto(c), log);
+                    Actualizar.Ejecutar(sv, p, log);
                     return 0;
                 }
                 if (a.Contains("--iniciar")) { sv.Iniciar(); if (!sv.EsperarArriba(120)) throw new IOException(sv.FinDelLog(12)); log("encendido"); return 0; }

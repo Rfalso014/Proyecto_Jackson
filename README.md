@@ -144,23 +144,27 @@ La contraseña se escribe en la consola y no se muestra. Mínimo 10 caracteres, 
 - Recomendado: copiar de vez en cuando la carpeta `respaldos` a otro disco o a la nube de la empresa.
 
 ## Instalador y actualizaciones (InstalarAsistente.exe)
-Para instalar la app en la PC que hará de servidor, sin Node ni git:
-1. Copia a esa PC `instalador\salida\InstalarAsistente.exe` y el archivo de texto de la clave, que `npm run publicar` deja en tu carpeta Documentos. **La clave es privada:** no la mandes por correo abierto ni la subas a ningún lado.
-2. Abre `InstalarAsistente.exe`. Elige la carpeta (por defecto `C:\Baldera\AsistenteCompras`) y la clave (botón «Archivo…»).
+Para instalar la app en la PC que hará de servidor, sin Node ni git. Hace falta internet y un **token de GitHub** con acceso de lectura a este repositorio (es privado).
+
+**Sacar el token** (una vez): en GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token. En «Repository access» elige solo `Proyecto_Jackson` y en «Permissions» pon **Contents: Read-only**. Copia el token (empieza por `github_pat_`); GitHub no lo vuelve a mostrar. Trátalo como una contraseña.
+
+1. Copia `instalador\salida\InstalarAsistente.exe` a esa PC. El instalador es pequeño: el programa lo baja de la rama `update` al instalar, así siempre instala la última versión.
+2. Ábrelo. Elige la carpeta (por defecto `C:\Baldera\AsistenteCompras`) y pega el token en «Token de GitHub» (o elige con «Archivo…» un .txt que lo tenga). Al salir del campo dice si el token tiene acceso.
+   - Si esa PC ya tiene el token guardado (o inició sesión en GitHub con git), puedes dejarlo vacío.
    - «Traer datos de»: opcional. Es la carpeta de la versión anterior (o su `data\pglite`), para no empezar de cero. Esa app debe estar apagada.
    - PostgreSQL: si ya está instalado, te pide la contraseña de `postgres` (no se guarda). Si no está, lo instala. Crea la base `asistente_compras` y pasa los datos.
    - Abre el puerto en el firewall (solo redes privadas o de dominio; Windows pide permiso de administrador).
-3. Al terminar abre la página y deja el **Panel del Asistente** en el escritorio. El panel arranca la app solo al iniciar sesión en Windows.
+3. Al terminar abre la página y deja el **Panel del Asistente** en el escritorio. El panel arranca la app solo al iniciar sesión en Windows. El token queda guardado en el Administrador de credenciales de Windows para «Actualizar».
 
 **Panel:** Iniciar, Abrir la página, Reiniciar, Apagar, Respaldar ahora y Actualizar. Abajo muestra la dirección para las otras PC de la red.
 
-**Actualizar:** el panel baja `paquete/asistente.pkg` de la rama `update` del repositorio de GitHub. Antes de cambiar nada hace un respaldo de la base. Si la versión nueva no arranca, vuelve sola a la anterior. Nunca toca `data`, `respaldos`, `logs` ni `.env`. El repositorio es privado: la primera vez pide un token de GitHub de solo lectura (Settings → Developer settings → Fine-grained token → Contents: Read-only, solo este repositorio) y lo guarda en el Administrador de credenciales de Windows.
+**Actualizar:** el panel baja `paquete/asistente.pkg` de la rama `update` con el token guardado (si no hay, lo pide). Antes de cambiar nada hace un respaldo de la base. Si la versión nueva no arranca, vuelve sola a la anterior. Nunca toca `data`, `respaldos`, `logs` ni `.env`.
 
 **Publicar una versión nueva** (en esta PC, rama `update`, con todo guardado en git):
 ```powershell
 npm run publicar
 ```
-Compila la web y el panel, arma el paquete cifrado, rehace `instalador\salida\InstalarAsistente.exe` y sube el paquete a `origin/update`. Con `npm run publicar -- --sin-subir` solo arma el instalador para probar. `main` queda como la versión estable: cuando lo de `update` funcione bien, se une a `main`.
+Compila la web y el panel, arma el paquete (.zip), rehace `instalador\salida\InstalarAsistente.exe` y sube el paquete a `origin/update`. Con `npm run publicar -- --sin-subir` solo arma el instalador para probar. `main` queda como la versión estable: cuando lo de `update` funcione bien, se une a `main`.
 
 ## Pasar a PostgreSQL (dejar la base de prueba)
 Hasta ahora, sin `.env`, la app guarda todo en la base de prueba `data\pglite`. Para pasarlo a PostgreSQL 18 de esta PC sin perder nada:

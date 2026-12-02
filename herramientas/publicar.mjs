@@ -1,17 +1,16 @@
-/* Arma el paquete del programa, lo cifra, compila el instalador y (si no se pide lo contrario) lo sube a la rama `update`.
+/* Arma el paquete del programa (un .zip), compila el instalador y (si no se pide lo contrario) sube el paquete a la rama `update`.
  *
  *     npm run publicar               → paquete + instalador + commit y push a origin/update
  *     npm run publicar -- --sin-subir → solo paquete e instalador (para probar)
  *
  * - Solo entra lo de GESTIONADOS (nunca data\, respaldos\, .env ni node_modules). Si aparece algo que no debe viajar, se detiene.
- * - La clave vive en el Administrador de credenciales de Windows y en Documentos\Asistente_clave_instalacion.txt (fuera del proyecto).
- *   Quien instala necesita ese archivo o su texto. No se sube a ningún lado.
+ * - El paquete no va cifrado: lo protege el repositorio privado. El instalador y el panel lo bajan con un token de GitHub.
  * - Para subir: hay que estar en la rama `update` y con todo el código ya guardado en git (el paquete debe ser ese código).
  * Basado en herramientas\publicar.py del proyecto de Luis. */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { dirname, extname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -21,7 +20,6 @@ const SALIDA = join(INSTALADOR, 'salida');
 const PANEL = join(SALIDA, 'AsistentePanel.exe');
 const PAQUETE = join(SALIDA, 'asistente.pkg');
 const INSTALAR = join(SALIDA, 'InstalarAsistente.exe');
-const ARCHIVO_CLAVE = join(homedir(), 'Documents', 'Asistente_clave_instalacion.txt');
 const CSC = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe';
 const TAR = 'C:\\Windows\\System32\\tar.exe';
 const RAMA = 'update';
@@ -37,7 +35,7 @@ const GESTIONADOS = [
 ];
 const PROHIBIDAS = new Set(['.xlsx', '.xls', '.xlsm', '.csv', '.db', '.sqlite', '.sqlite3', '.dump', '.pdf', '.log', '.jsonl', '.env', '.pem', '.key', '.pfx', '.p12', '.bak', '.zip', '.gz', '.pkg']);
 const PARTES_PROHIBIDAS = new Set(['data', 'respaldos', 'logs', 'node_modules', '.venv', 'test', '.git', '.claude', 'boceto', 'fixtures']);
-const TEXTOS_PROHIBIDOS = ['@baldera.net', 'github_pat_', 'ghp_', 'Asistente_clave_instalacion'].map(t => Buffer.from(t));
+const TEXTOS_PROHIBIDOS = ['@baldera.net', 'github_pat_', 'ghp_'].map(t => Buffer.from(t));
 const REFS = ['System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll', 'System.Management.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Web.Extensions.dll', 'System.Core.dll', 'Microsoft.CSharp.dll'].map(r => '/r:' + r);
 
 const sinSubir = process.argv.includes('--sin-subir');
@@ -51,13 +49,12 @@ function compilar(salida, main, fuentes, extra = []) {
 
 /** [ruta relativa con «/», archivo] de todo lo que va en el paquete, comprobando que no se cuele nada. */
 function archivos() {
-  const clave = existsSync(ARCHIVO_CLAVE) ? [Buffer.from(readFileSync(ARCHIVO_CLAVE, 'ascii').trim())] : [];
   const out = [];
   const visitar = (rel, f) => {
     if (statSync(f).isDirectory()) { for (const n of readdirSync(f).sort()) if (n !== '__pycache__') visitar(rel + '/' + n, join(f, n)); return; }
     if (f.endsWith('.pyc')) return;
     if (PROHIBIDAS.has(extname(f).toLowerCase()) || rel.split('/').some(p => PARTES_PROHIBIDAS.has(p))) throw new Error(`Detenido: ${rel} no debe ir en el paquete.`);
-    if (!f.endsWith('.exe')) { const d = readFileSync(f); for (const t of [...TEXTOS_PROHIBIDOS, ...clave]) if (d.includes(t)) throw new Error(`Detenido: ${rel} contiene un dato que no debe viajar.`); }
+    if (!f.endsWith('.exe')) { const d = readFileSync(f); for (const t of TEXTOS_PROHIBIDOS) if (d.includes(t)) throw new Error(`Detenido: ${rel} contiene un dato que no debe viajar.`); }
     out.push([rel, f]);
   };
   for (const g of GESTIONADOS) {
@@ -90,24 +87,20 @@ compilar(PANEL, 'Asistente.ProgramaPanel', ['Comun.cs', 'Panel.cs']);
 paso('Compilando la web…');
 correr(process.platform === 'win32' ? 'cmd' : 'npm', process.platform === 'win32' ? ['/c', 'npm', 'run', 'build'] : ['run', 'build'], { cwd: RAIZ, stdio: ['ignore', 'ignore', 'inherit'] });
 
-if (!existsSync(ARCHIVO_CLAVE)) paso('Creando la clave del paquete (Documentos\\Asistente_clave_instalacion.txt)…');
-correr(PANEL, ['--generar-clave', ARCHIVO_CLAVE, '--log', join(SALIDA, 'publicar.txt')]);
-
 paso('Armando el paquete…');
 const tmp = mkdtempSync(join(tmpdir(), 'asistente_zip_'));
 let version;
 try {
   const zip = join(tmp, 'paquete.zip');
   const r = empaquetar(zip); version = r.version;
-  console.log(`Paquete ${version}: ${r.n} archivos, ${(statSync(zip).size / 1e6).toFixed(1)} MB sin cifrar.`);
-  correr(PANEL, ['--cifrar', zip, '--a', PAQUETE]);
+  copyFileSync(zip, PAQUETE);
+  console.log(`Paquete ${version}: ${r.n} archivos, ${(statSync(PAQUETE).size / 1e6).toFixed(1)} MB.`);
 } finally { rmSync(tmp, { recursive: true, force: true }); }
-const cifrado = readFileSync(PAQUETE);
-if (cifrado.subarray(0, 4).toString() !== 'ASC1' || cifrado.subarray(0, 64).includes(Buffer.from('PK\x03\x04')) || cifrado.includes(Buffer.from('version.json'))) throw new Error('Detenido: el paquete no parece cifrado.');
+if (readFileSync(PAQUETE).subarray(0, 2).toString() !== 'PK') throw new Error('Detenido: el paquete no salió como .zip.');
 
 paso('Compilando el instalador…');
-compilar(INSTALAR, 'Asistente.ProgramaInstalador', ['Comun.cs', 'Panel.cs', 'Instalador.cs'], [`/resource:${PAQUETE},Paquete.pkg`]);
-console.log(`Cifrado: ${(cifrado.length / 1e6).toFixed(1)} MB. Instalador: ${relative(RAIZ, INSTALAR).split(sep).join('/')}`);
+compilar(INSTALAR, 'Asistente.ProgramaInstalador', ['Comun.cs', 'Panel.cs', 'Instalador.cs']);
+console.log(`Instalador: ${relative(RAIZ, INSTALAR).split(sep).join('/')} (baja el programa de GitHub al instalar).`);
 
 if (sinSubir) { console.log('\nNo se subió nada (--sin-subir).'); process.exit(0); }
 

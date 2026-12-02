@@ -1,5 +1,5 @@
 // InstalarAsistente.exe: deja todo listo en una PC y crea el acceso directo al panel.
-// Trae dentro el paquete cifrado; sin la clave de instalación no se puede abrir. Basado en el instalador de Luis.
+// Baja el programa de la rama `update` del repositorio privado de GitHub: hace falta un token con acceso. Basado en el instalador de Luis.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -20,7 +20,7 @@ namespace Asistente
 {
     class Opciones
     {
-        public string Raiz; public string Clave; public int Puerto = Ajustes.PuertoPorDefecto;
+        public string Raiz; public string Token; public string PaqueteLocal; public int Puerto = Ajustes.PuertoPorDefecto;
         public bool Postgres = true; public bool Arranque = true; public bool Firewall = true; public bool Bot;
         public bool SinAccesos; public string DatosDe;
         public Func<string, string, string> PedirOculto;
@@ -35,19 +35,18 @@ namespace Asistente
         public const string ReglaFirewall = "Asistente de Compras (puerto {0})";
         public static readonly List<string> Avisos = new List<string>();
 
-        public static byte[] PaqueteInterno()
-        {
-            using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Paquete.pkg"))
-            using (var ms = new MemoryStream()) { s.CopyTo(ms); return ms.ToArray(); }
-        }
-
         public static void Ejecutar(Opciones o, Action<string> log)
         {
             Avisos.Clear();
-            log("Comprobando la clave…");
-            o.Clave = Paquete.NormalizarClave(o.Clave);
-            var clave = Paquete.ClaveDeTexto(o.Clave);
-            var zip = Paquete.Descifrar(PaqueteInterno(), clave);
+            byte[] zip;
+            if (o.PaqueteLocal != null) { log("Usando el paquete " + o.PaqueteLocal + "…"); zip = File.ReadAllBytes(o.PaqueteLocal); }
+            else
+            {
+                log("Descargando el programa de GitHub (rama " + Ajustes.Rama + ")…");
+                if (string.IsNullOrWhiteSpace(o.Token)) zip = GitHub.BajarPaquete(null);   // token ya guardado en esta PC o el inicio de sesión de Git
+                else { o.Token = GitHub.LimpiarToken(o.Token); zip = GitHub.BajarConToken(o.Token); }
+            }
+            Paquete.Comprobar(zip);
             var m = Aplicacion.LeerManifiesto(zip);
             try { Directory.CreateDirectory(o.Raiz); }
             catch (Exception e) { throw new IOException("No se pudo crear la carpeta " + o.Raiz + " (" + e.Message + "). Elige otra con «Cambiar…»."); }
@@ -77,7 +76,7 @@ namespace Asistente
             else PrepararPostgres(o, sv, log);
 
             if (o.Bot) PrepararBot(o.Raiz, log);
-            Credenciales.Guardar(Ajustes.CredClave, o.Clave);
+            if (!string.IsNullOrWhiteSpace(o.Token)) Credenciales.Guardar(Ajustes.CredToken, o.Token);   // para «Actualizar» en el panel
             if (!o.SinAccesos) { log("Creando el acceso directo «" + Ajustes.Nombre + "»…"); CrearAccesos(o.Raiz, o.Arranque); }
             if (o.Firewall) AbrirPuerto(o.Puerto, log);
 
@@ -337,7 +336,7 @@ namespace Asistente
     class VentanaInstalador : Form
     {
         readonly TextBox carpeta = new TextBox { Dock = DockStyle.Fill };
-        readonly TextBox clave = new TextBox { Dock = DockStyle.Fill, AllowDrop = true };
+        readonly TextBox token = new TextBox { Dock = DockStyle.Fill, AllowDrop = true, UseSystemPasswordChar = true };
         readonly TextBox datos = new TextBox { Dock = DockStyle.Fill };
         readonly CheckBox postgres = Casilla("Guardar los datos en PostgreSQL (recomendado). Si la PC no lo tiene, lo instala.", true);
         readonly CheckBox arranque = Casilla("Encender el programa solo al iniciar sesión en Windows", true);
@@ -361,10 +360,10 @@ namespace Asistente
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140)); t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
             foreach (var h in new[] { 58, 34, 34, 34, 18, 26, 26, 26, 26, 54 }) t.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
             t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            var intro = new Label { Text = "Instala el programa con todo lo que necesita (Node.js, sus librerías y PostgreSQL si hacen falta) y crea el acceso directo «" + Ajustes.Nombre + "» en el escritorio. Si ya estaba instalado, lo actualiza sin tocar los datos.", Dock = DockStyle.Fill, ForeColor = Tema.Apagado };
+            var intro = new Label { Text = "Baja el programa de GitHub e instala todo lo que necesita (Node.js, sus librerías y PostgreSQL si hacen falta). Pide un token de GitHub con acceso de lectura al repositorio; si esta PC ya tiene uno guardado, puedes dejarlo vacío. Si ya estaba instalado, lo actualiza sin tocar los datos.", Dock = DockStyle.Fill, ForeColor = Tema.Apagado };
             t.Controls.Add(intro, 0, 0); t.SetColumnSpan(intro, 3);
             Fila(t, 1, "Carpeta", carpeta, elegir);
-            Fila(t, 2, "Clave de instalación", clave, buscar);
+            Fila(t, 2, "Token de GitHub", token, buscar);
             Fila(t, 3, "Traer datos de", datos, elegirDatos);
             var ayuda = new Label { Text = "Opcional: la carpeta de la versión anterior (con data\\pglite), para no empezar de cero.", Dock = DockStyle.Fill, ForeColor = Tema.Apagado, Font = new Font("Segoe UI", 8.5f) };
             t.Controls.Add(ayuda, 1, 4); t.SetColumnSpan(ayuda, 2);
@@ -380,32 +379,31 @@ namespace Asistente
             elegirDatos.Click += (s, e) => { using (var d = new FolderBrowserDialog { Description = "Carpeta de la versión de prueba (app) o su carpeta data" }) if (d.ShowDialog(this) == DialogResult.OK) datos.Text = d.SelectedPath; };
             buscar.Click += (s, e) =>
             {
-                using (var d = new OpenFileDialog { Title = "Archivo con la clave de instalación", Filter = "Texto (*.txt)|*.txt|Todos|*.*" })
-                    if (d.ShowDialog(this) == DialogResult.OK) { clave.Text = d.FileName; RevisarClave(); }
+                using (var d = new OpenFileDialog { Title = "Archivo .txt con el token de GitHub", Filter = "Texto (*.txt)|*.txt|Todos|*.*" })
+                    if (d.ShowDialog(this) == DialogResult.OK) { token.Text = d.FileName; RevisarToken(); }
             };
-            // La clave se puede pegar (con o sin «asc1_»), escribir la ruta del .txt, elegirlo con «Archivo…» o arrastrarlo al campo.
-            clave.DragEnter += (s, e) => { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
-            clave.DragDrop += (s, e) => { var f = e.Data.GetData(DataFormats.FileDrop) as string[]; if (f != null && f.Length > 0) { clave.Text = f[0]; RevisarClave(); } };
-            clave.Leave += (s, e) => RevisarClave();
+            // El token se puede pegar, escribir la ruta del .txt, elegirlo con «Archivo…» o arrastrarlo al campo.
+            token.DragEnter += (s, e) => { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
+            token.DragDrop += (s, e) => { var f = e.Data.GetData(DataFormats.FileDrop) as string[]; if (f != null && f.Length > 0) { token.Text = f[0]; RevisarToken(); } };
+            token.Leave += (s, e) => RevisarToken();
             instalar.Click += (s, e) => Empezar();
         }
 
         string ultimaRevision;
-        /// <summary>Deja la clave limpia en el campo y dice en el registro si abre este instalador.</summary>
-        void RevisarClave()
+        /// <summary>Deja el token limpio en el campo y comprueba con GitHub (en segundo plano) si entra al repositorio.</summary>
+        void RevisarToken()
         {
-            if (clave.Text.Trim().Length == 0 || clave.Text == ultimaRevision) return;
-            string mensaje;
-            try
+            if (token.Text.Trim().Length == 0 || token.Text == ultimaRevision) return;
+            string t;
+            try { t = GitHub.LimpiarToken(token.Text); }
+            catch (Exception e) { ultimaRevision = token.Text; Log(e.Message); return; }
+            token.Text = t; ultimaRevision = t;
+            Log("Comprobando el token con GitHub…");
+            ThreadPool.QueueUserWorkItem(_ =>
             {
-                var t = Paquete.NormalizarClave(clave.Text);
-                clave.Text = t;
-                Paquete.Descifrar(Instalacion.PaqueteInterno(), Paquete.ClaveDeTexto(t));
-                mensaje = "Clave correcta: abre este instalador.";
-            }
-            catch (Exception e) { mensaje = e.Message; }
-            ultimaRevision = clave.Text;
-            Log(mensaje);
+                try { GitHub.ProbarToken(t); Log("Token correcto: tiene acceso al repositorio."); }
+                catch (Exception e) { Log(e.Message); }
+            });
         }
 
         static void Fila(TableLayoutPanel t, int f, string etiqueta, Control campo, Control boton)
@@ -422,14 +420,14 @@ namespace Asistente
 
         void Habilitar(bool si)
         {
-            foreach (var c in new Control[] { instalar, carpeta, clave, datos, elegir, buscar, elegirDatos, postgres, arranque, firewall, bot }) c.Enabled = si;
+            foreach (var c in new Control[] { instalar, carpeta, token, datos, elegir, buscar, elegirDatos, postgres, arranque, firewall, bot }) c.Enabled = si;
         }
 
         void Empezar()
         {
             var o = new Opciones
             {
-                Raiz = carpeta.Text.Trim(), Clave = clave.Text.Trim(), DatosDe = datos.Text.Trim(),
+                Raiz = carpeta.Text.Trim(), Token = token.Text.Trim(), DatosDe = datos.Text.Trim(),
                 Postgres = postgres.Checked, Arranque = arranque.Checked, Firewall = firewall.Checked, Bot = bot.Checked,
             };
             o.PedirOculto = (titulo, texto) => (string)Invoke((Func<string>)(() => Dialogo.Pedir(this, titulo, texto, true)));
@@ -463,16 +461,17 @@ namespace Asistente
             var defecto = @"C:\Baldera\AsistenteCompras";
             if (a.Contains("--auto"))
             {
-                // Sin ventanas: para instalar en esta misma PC y para las pruebas. La clave se lee de Windows o de un archivo.
+                // Sin ventanas: para instalar en esta misma PC y para las pruebas. El token sale de un archivo, de Windows o de Git;
+                // --paquete usa un .zip local en vez de bajarlo.
                 var salida = ProgramaPanel.Argumento(a, "--log");
                 Action<string> log = t => { if (salida != null) lock (a) File.AppendAllText(salida, DateTime.Now.ToString("HH:mm:ss") + "  " + t + Environment.NewLine, Encoding.UTF8); };
                 try
                 {
-                    var f = ProgramaPanel.Argumento(a, "--clave-archivo");
+                    var f = ProgramaPanel.Argumento(a, "--token-archivo");
                     var o = new Opciones
                     {
                         Raiz = Path.GetFullPath(ProgramaPanel.Argumento(a, "--carpeta") ?? defecto),
-                        Clave = f != null ? File.ReadAllText(f).Trim() : Credenciales.Leer(Ajustes.CredClave),
+                        Token = f != null ? File.ReadAllText(f).Trim() : null, PaqueteLocal = ProgramaPanel.Argumento(a, "--paquete"),
                         Postgres = !a.Contains("--sin-postgres"), SinAccesos = a.Contains("--sin-accesos"), Arranque = !a.Contains("--sin-arranque"),
                         Firewall = !a.Contains("--sin-firewall"), Bot = a.Contains("--con-bot"), DatosDe = ProgramaPanel.Argumento(a, "--datos-de"),
                     };
