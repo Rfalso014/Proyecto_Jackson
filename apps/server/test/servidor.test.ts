@@ -7,6 +7,7 @@ import { abrir, type Db } from '../src/db.ts';
 import { copiarBase } from '../src/copiar-base.ts';
 import * as D from '../src/datos.ts';
 import * as P from '../src/precios.ts';
+import * as WA from '../src/whatsapp.ts';
 
 const aqui = dirname(fileURLToPath(import.meta.url));
 let db: Db;
@@ -134,3 +135,50 @@ describe('pasar a PostgreSQL (copiarBase)', () => {
     } finally { await destino.cerrar(); }
   });
 });
+
+describe('WhatsApp: números y fotos', () => {
+  it('normaliza los números de RD', () => {
+    expect(WA.normalizarNumero('809-555-0101')).toBe('18095550101');
+    expect(WA.normalizarNumero('+1 (829) 555 0101')).toBe('18295550101');
+    expect(() => WA.normalizarNumero('555-0101')).toThrow(/código de área/);
+  });
+
+  it('agrega números unidos a su suplidor por foto y no deja repetirlos', async () => {
+    const s = await suplidores();
+    const a = await WA.agregarNumero(db, { numero: '809 555 0188', nombre: 'Vendedor', fuenteId: s.foto });
+    expect(a.numero).toBe('18095550188');
+    await expect(WA.agregarNumero(db, { numero: '18095550188' })).rejects.toThrow(/ya está agregado/);
+    await expect(WA.agregarNumero(db, { numero: '8295550000', fuenteId: s.web })).rejects.toThrow(/por enlace/);
+    const b = await WA.agregarNumero(db, { numero: '849-555-0133', suplidorNuevo: 'Mayorista Nuevo' });
+    const [f] = await db.q<{ tipo: string; nombre: string }>('select tipo, nombre from precio_fuentes where id = $1', [b.fuenteId]);
+    expect(f).toEqual({ tipo: 'foto', nombre: 'Mayorista Nuevo' });
+    const lista = await WA.numeros(db);
+    expect(lista.find(x => x.id === a.id)).toMatchObject({ suplidor: 'Foto SRL', nombre: 'Vendedor' });
+    await WA.quitarNumero(db, b.id);
+    expect((await WA.numeros(db)).some(x => x.id === b.id)).toBe(false);
+  });
+
+  it('una foto nueva se lee una vez: al guardarla o descartarla se borra su copia', async () => {
+    const [{ id: fuente }] = await db.q<{ id: number }>(`select fuente_id as id from whatsapp_numeros where numero = '18095550188'`);
+    const [{ id: lista }] = await db.q<{ id: number }>('select id from precio_listas where fuente_id = $1 limit 1', [fuente]);
+    const foto = new Uint8Array([0xff, 0xd8, 0xff, 1, 2, 3]);
+    const [x] = await db.q<{ id: number }>(`insert into whatsapp_fotos (mensaje_id, numero, fecha, texto, foto, foto_tipo, huella) values ('m1', '18095550188', now(), 'lista', $1, 'image/jpeg', 'h1') returning id`, [foto]);
+    const [y] = await db.q<{ id: number }>(`insert into whatsapp_fotos (mensaje_id, numero, fecha, foto, foto_tipo, huella) values ('m2', '18095550188', now(), $1, 'image/jpeg', 'h2') returning id`, [foto]);
+    const antes = await WA.fotos(db);
+    expect(antes.find(f => f.id === x.id)).toMatchObject({ estado: 'nueva', suplidor: 'Foto SRL', fuenteId: fuente, quien: 'Vendedor' });
+    expect([...(await WA.foto(db, x.id)).datos]).toEqual([...foto]);
+    await WA.marcarLeida(db, x.id, lista);
+    await WA.descartar(db, y.id);
+    await expect(WA.descartar(db, y.id)).rejects.toThrow(/ya no está pendiente/);
+    await expect(WA.foto(db, x.id)).rejects.toThrow(/ya no está/);
+    const despues = await WA.fotos(db);
+    expect(despues.find(f => f.id === x.id)).toMatchObject({ estado: 'leida', listaId: lista });
+    expect(despues.some(f => f.id === y.id)).toBe(false);
+    expect(await n(`whatsapp_fotos where foto is not null`)).toBe(0);
+  });
+
+  it('buscar sin WhatsApp conectado avisa', async () => {
+    await expect(WA.buscar(db, 7)).rejects.toThrow(/no está conectado/);
+  });
+});
+

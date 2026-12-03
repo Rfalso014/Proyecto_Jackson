@@ -25,7 +25,7 @@ const TAR = 'C:\\Windows\\System32\\tar.exe';
 const RAMA = 'update';
 
 const GESTIONADOS = [
-  'package.json', 'package-lock.json', '.env.example', 'README.md',
+  'package.json', 'package-lock.json', '.env.example', 'README.md', '.puppeteerrc.cjs',
   'apps/server/package.json', 'apps/server/src', 'apps/server/semilla',
   'apps/web/package.json', 'apps/web/dist',
   'packages/core/package.json', 'packages/core/src',

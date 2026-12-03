@@ -3,12 +3,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { titulo } from '@baldera/core/colores';
 import { coincidenciaSegura, crearComparador, huellaNombre } from '@baldera/core/precios';
 import { MODULOS, type Modelo } from '@baldera/core/tipos';
-import { api, type ArticuloErp, type FuentePrecio, type ItemPrecio, type MemoriaPrecio, type Precios as DatosPrecios } from '../api.ts';
+import { api, type ArticuloErp, type FotoWa, type FuentePrecio, type ItemPrecio, type MemoriaPrecio, type Precios as DatosPrecios } from '../api.ts';
 import { useEstado } from '../estado.ts';
 import { Cabecera } from './Resumen.tsx';
 import { Cargando, Ico } from './ui.tsx';
 import { BuscarModelo, esFoto, LeerFoto, ListaGuardada, ZonaFoto, type Unir } from './PreciosFoto.tsx';
 import { CambiosPrecio, Diferencia, HistorialEquipo } from './PreciosHistorial.tsx';
+import { BotonWhatsApp, PanelWhatsApp, VentanaQr } from './WhatsApp.tsx';
 
 /* Comparativa de precios: el nombre (articulo_descrip) y el precio (importe) salen de la lista de precios del ERP;
    cada equipo leído en un suplidor se une por nombre al equipo del ERP que más se parece y se comparan los precios. */
@@ -172,11 +173,19 @@ export function Precios() {
   const fuentes = d?.fuentes ?? [];
   const claro = modulo === 'claro';
   // fotos de listas: leer y revisar, ver una lista guardada o buscar un modelo
-  type Sub = { tipo: 'leer'; archivo: File; fuenteId?: number | null } | { tipo: 'lista'; id: number } | { tipo: 'buscar' } | null;
+  type Sub = { tipo: 'leer'; archivo: File; fuenteId?: number | null; wa?: number } | { tipo: 'lista'; id: number } | { tipo: 'buscar' } | null;
   const [sub, setSub] = useState<Sub>(null);
   const fotoInput = useRef<HTMLInputElement>(null);
   const fotoPara = useRef<number | null>(null);
   const elegirFoto = (fuenteId?: number | null) => { fotoPara.current = fuenteId ?? null; fotoInput.current?.click(); };
+  const [qrAbierto, setQrAbierto] = useState(false);
+  /** Una foto traída de WhatsApp entra a la misma revisión que una foto elegida a mano, con el suplidor de su número. */
+  const leerDeWhatsApp = async (w: FotoWa) => {
+    const r = await fetch(`/api/whatsapp/fotos/${w.id}/archivo`);
+    if (!r.ok) { await qc.invalidateQueries({ queryKey: ['whatsapp-fotos'] }); throw new Error('Esa foto ya no está (se leyó o se descartó).'); }
+    const b = await r.blob();
+    setSub({ tipo: 'leer', archivo: new File([b], `whatsapp-${w.id}.${(b.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg')}`, { type: b.type, lastModified: Date.parse(w.fecha) }), fuenteId: w.fuenteId, wa: w.id });
+  };
   const unir: Unir = useMemo(() => {
     const comp = crearComparador(equipos.map(e => ({ id: e.id, nombre: e.id + (/^[2345]G$/.test(e.red) ? ' ' + e.red : '') })));
     const porId = new Map(equipos.map(e => [e.id, e]));
@@ -258,7 +267,9 @@ export function Precios() {
   if (q.isLoading) return <main className="flex-1 px-6 pt-6"><Cargando /></main>;
   if (sub) return (
     <main className="flex-1 px-6 pt-6 pb-28">
-      {sub.tipo === 'leer' ? <LeerFoto key={sub.archivo.name + sub.archivo.size + sub.archivo.lastModified} archivo={sub.archivo} fuentes={fuentes} fuenteInicial={sub.fuenteId} unir={unir} onCerrar={() => setSub(null)} onGuardada={() => { setSub(null); scrollTo({ top: 0 }); }} />
+      {sub.tipo === 'leer' ? <LeerFoto key={sub.archivo.name + sub.archivo.size + sub.archivo.lastModified} archivo={sub.archivo} fuentes={fuentes} fuenteInicial={sub.fuenteId} unir={unir} onCerrar={() => setSub(null)} onGuardada={id => {
+        if (sub.wa) api.whatsappLeida(sub.wa, id).then(() => qc.invalidateQueries({ queryKey: ['whatsapp-fotos'] })).catch(e => aviso((e as Error).message, 'error'));
+        setSub(null); scrollTo({ top: 0 }); }} />
         : sub.tipo === 'lista' ? <ListaGuardada key={sub.id} id={sub.id} unir={unir} onVolver={() => setSub(null)} onNueva={fid => elegirFoto(fid)} />
         : <BuscarModelo equipos={equipos} unir={unir} onVolver={() => setSub(null)} onAbrir={id => setSub({ tipo: 'lista', id })} />}
       {inputFoto}
@@ -270,9 +281,10 @@ export function Precios() {
       <div className="flex items-end gap-4 flex-wrap">
         <Cabecera ceja={`${MODULOS[modulo]} · Precios`} titulo={<>Comparativa de <span className="grad-text">precios</span></>}
           sub={claro ? 'Tu lista de precios del ERP contra lo que cobra Claro por el mismo equipo.' : 'Tu lista de precios del ERP contra lo que cobra cada suplidor: por su página web o por la foto de su lista.'} />
-        <div className="ml-auto flex gap-2 self-center">
+        <div className="ml-auto flex gap-2 self-center flex-wrap">
           <button className="btn btn-ghost border border-base-300" onClick={() => setSub({ tipo: 'buscar' })}><Ico n="search" className="w-4 h-4" />Buscar modelo</button>
           {!claro && <button className="btn btn-primary editable" onClick={() => elegirFoto()}><Ico n="camera" className="w-4 h-4" />Leer foto de una lista</button>}
+          {!claro && <BotonWhatsApp onAbrir={() => setQrAbierto(true)} />}
           {inputFoto}
         </div>
         <div className="rounded-box bg-base-100 border border-base-300 px-4 py-2.5 flex items-center gap-3">
@@ -282,6 +294,9 @@ export function Precios() {
           <button className="btn btn-sm btn-ghost border border-base-300 editable" disabled={subiendo} onClick={() => archivo.current?.click()}>{subiendo ? <span className="loading loading-spinner loading-xs" /> : <Ico n="upload" className="w-4 h-4" />}{d?.lista ? 'Actualizar' : 'Cargar lista'}</button>
         </div>
       </div>
+
+      {!claro && <PanelWhatsApp fuentes={fuentes} onLeer={leerDeWhatsApp} onLista={id => setSub({ tipo: 'lista', id })} />}
+      {qrAbierto && <VentanaQr onCerrar={() => setQrAbierto(false)} />}
 
       {/* ---- suplidores: agregar, leer y elegir cuáles comparar ---- */}
       {!claro && !fuentes.some(x => x.tipo === 'foto') && <ZonaFoto onArchivo={x => setSub({ tipo: 'leer', archivo: x })} />}

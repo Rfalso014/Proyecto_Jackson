@@ -21,6 +21,10 @@ export interface EnvioHist { id: number; estado: 'borrador' | 'enviado'; fecha: 
 export interface VentasCarga { id: number; creado: string; desde: string | null; hasta: string | null; dias: number; total: number; porTienda: Record<string, number> }
 export interface QuiebresCarga { id: number; creado: string; desde: string | null; hasta: string | null; equipos: number; tiendasAfectadas: number; pares: [string, number][] }
 export type GrupoPrecio = 'claro' | 'otros';
+export interface NumeroWa { id: number; numero: string; nombre: string; fuenteId: number | null; suplidor: string | null }
+export interface EstadoWa { estado: 'apagado' | 'iniciando' | 'qr' | 'conectado'; qr: string | null; numero: string | null; nombre: string | null; error: string | null; desde: string | null;
+  buscando: boolean; ultimaBusqueda: { cuando: string; nuevas: number; errores: string[] } | null; haySesion: boolean; numeros: NumeroWa[] }
+export interface FotoWa { id: number; numero: string; quien: string; fuenteId: number | null; suplidor: string | null; fecha: string; texto: string; estado: 'nueva' | 'leida' | 'descartada'; listaId: number | null }
 export interface FuentePrecio { id: number; nombre: string; url: string; grupo: GrupoPrecio; activo: boolean; estado: 'ok' | 'vacia' | 'js' | 'pdf' | 'foto' | 'login' | 'error' | null; detalle: string | null; leida: string | null; tipo: 'enlace' | 'foto'; vigencia?: string | null; listaId?: number | null }
 export interface ItemPrecio { id: number; fuente: number; nombre: string; precio: number; anterior: number | null; visto: string; modulo: string | null; modeloId: string | null; vinculo: 'pendiente' | 'confirmado' | 'ignorado' }
 export interface ArticuloErp { codigo: string; descripcion: string; base: string; importe: number; marca: string; tipo: string; red: string }
@@ -129,6 +133,15 @@ export const api = {
   guardarListaFoto: (b: { token?: string; fuenteId?: number | null; nombre?: string; vigencia?: string | null; itbis: boolean; filas: { marca: string; modelo: string; precio: number | null; revisada: boolean; duda: string | null }[] }) =>
     pedir<{ id: number }>('/api/precios/listas', { method: 'POST', body: JSON.stringify(b) }),
   listaFoto: (id: number) => pedir<ListaFoto>(`/api/precios/listas/${id}`),
+  whatsapp: () => pedir<EstadoWa>('/api/whatsapp'),
+  whatsappConectar: () => pedir<EstadoWa>('/api/whatsapp/conectar', { method: 'POST', body: '{}' }),
+  whatsappDesconectar: () => pedir<EstadoWa>('/api/whatsapp/desconectar', { method: 'POST', body: '{}' }),
+  whatsappAgregarNumero: (b: { numero: string; nombre: string; fuenteId: number | null; suplidorNuevo?: string }) => pedir<{ id: number }>('/api/whatsapp/numeros', { method: 'POST', body: JSON.stringify(b) }),
+  whatsappQuitarNumero: (id: number) => pedir(`/api/whatsapp/numeros/${id}`, { method: 'DELETE' }),
+  whatsappBuscar: (dias: number) => pedir<{ nuevas: number; revisados: number; numeros: number; dias: number; errores: string[] }>('/api/whatsapp/buscar', { method: 'POST', body: JSON.stringify({ dias }) }),
+  whatsappFotos: () => pedir<FotoWa[]>('/api/whatsapp/fotos'),
+  whatsappDescartar: (id: number) => pedir(`/api/whatsapp/fotos/${id}/descartar`, { method: 'POST', body: '{}' }),
+  whatsappLeida: (id: number, listaId: number) => pedir(`/api/whatsapp/fotos/${id}/leida`, { method: 'POST', body: JSON.stringify({ listaId }) }),
   borrarListaFoto: (id: number) => pedir(`/api/precios/listas/${id}`, { method: 'DELETE' }),
   buscarPrecios: (q: string, m: Modulo) => pedir<ResultadoBusqueda[]>(`/api/precios/buscar?q=${encodeURIComponent(q)}&modulo=${m}`),
   crearFuente: (f: { nombre: string; url: string; grupo: GrupoPrecio }) => pedir<FuentePrecio>('/api/precios/fuentes', { method: 'POST', body: JSON.stringify(f) }),

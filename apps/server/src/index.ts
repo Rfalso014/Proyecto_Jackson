@@ -14,6 +14,7 @@ import * as E from './entrada.ts';
 import * as B from './bot.ts';
 import * as FT from './fotos.ts';
 import * as H from './habitos.ts';
+import * as WA from './whatsapp.ts';
 import { registrarAuth } from './auth.ts';
 import { DIR_RESPALDOS, iniciarRespaldos, listarRespaldos, respaldarAhora } from './respaldos.ts';
 
@@ -449,6 +450,40 @@ app.get('/api/precios/listas/:id/excel', async (req, rep) => {
 app.delete('/api/precios/listas/:id', async req => { await FT.borrarLista(db, idDe(req)); await D.registrar(db, 'lista_foto_borrada', '', { id: idDe(req) }, req.usuario?.usuario); return { ok: true }; });
 app.get('/api/precios/buscar', async req => { const q = req.query as Record<string, string>; return FT.buscar(db, String(q.q ?? '').slice(0, 100), modulo(q.modulo)); });
 
+/* ---- WhatsApp Web: trae las fotos de listas de precios de los números de los suplidores ---- */
+const verQr = (req: { usuario?: { rol: string } }) => !req.usuario || req.usuario.rol === 'comprador';   // el QR vincula un teléfono: solo quien puede cambiar datos
+app.get('/api/whatsapp', async req => ({ ...WA.estado(verQr(req)), numeros: await WA.numeros(db) }));
+app.post('/api/whatsapp/conectar', async req => {
+  const r = await WA.conectar(m => app.log.info(m));
+  await D.registrar(db, 'whatsapp_conectar', '', {}, req.usuario?.usuario);
+  return r;
+});
+app.post('/api/whatsapp/desconectar', async req => {
+  const r = await WA.desconectar();
+  await D.registrar(db, 'whatsapp_desconectar', '', {}, req.usuario?.usuario);
+  return r;
+});
+app.post('/api/whatsapp/numeros', async req => {
+  const r = await WA.agregarNumero(db, (req.body ?? {}) as Parameters<typeof WA.agregarNumero>[1]);
+  await D.registrar(db, 'whatsapp_numero', '', { numero: r.numero, suplidor: r.fuenteId }, req.usuario?.usuario);
+  return r;
+});
+app.delete('/api/whatsapp/numeros/:id', async req => {
+  const n = await WA.quitarNumero(db, idDe(req));
+  await D.registrar(db, 'whatsapp_numero_quitado', '', { numero: n.numero }, req.usuario?.usuario);
+  return { ok: true };
+});
+app.post('/api/whatsapp/buscar', async req => {
+  const r = await WA.buscar(db, Number((req.body as { dias?: number } | null)?.dias ?? 7), m => app.log.info(m));
+  await D.registrar(db, 'whatsapp_buscar', '', { dias: r.dias, nuevas: r.nuevas, avisos: r.errores.length }, req.usuario?.usuario);
+  return r;
+});
+app.get('/api/whatsapp/fotos', async () => WA.fotos(db));
+app.get('/api/whatsapp/fotos/:id/archivo', async (req, rep) => { const f = await WA.foto(db, idDe(req)); return rep.header('Content-Type', f.tipo).header('Cache-Control', 'private, max-age=3600').send(f.datos); });
+app.post('/api/whatsapp/fotos/:id/descartar', async req => { await WA.descartar(db, idDe(req)); return { ok: true }; });
+app.post('/api/whatsapp/fotos/:id/leida', async req => { await WA.marcarLeida(db, idDe(req), Number((req.body as { listaId?: number } | null)?.listaId)); return { ok: true }; });
+app.addHook('onClose', async () => { await WA.cerrar(); });   // cierra el Chrome de WhatsApp con el servidor
+
 app.post('/api/precios/fuentes', async req => {
   const f = await P.crearFuente(db, req.body as { nombre: string; url: string; grupo: P.Grupo });
   await D.registrar(db, 'precio_fuente', f.grupo, { id: f.id, nombre: f.nombre }, req.usuario?.usuario);
@@ -529,6 +564,7 @@ vaciar(); setInterval(vaciar, 24 * 60 * 60 * 1000);
 FT.dejarSoloLaNueva(db).catch(e => app.log.error(e));
 if (process.env.ENTRADA !== 'no') E.iniciarVigilancia(db, m => app.log.info(m));
 B.iniciarBot(m => app.log.info(m)).catch(e => app.log.error(e));
+if (process.env.WHATSAPP !== 'no') WA.arrancarSiHaySesion(m => app.log.info(m));   // si quedó vinculado, se reconecta solo
 // precios de suplidores: cada 3 horas se leen los enlaces que no se leen hace más de 20 horas (una vez al día)
 if (process.env.PRECIOS_AUTO !== 'no') {
   const leer = () => P.actualizarVencidas(db, m => app.log.info(m)).catch(e => app.log.error(e));

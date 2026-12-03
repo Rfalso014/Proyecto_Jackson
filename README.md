@@ -63,6 +63,19 @@ Para los suplidores que mandan su lista en una foto (WhatsApp o correo). Es el p
 
 Necesita el mismo Python del bot con `pillow` (ya está en `bot\requirements.txt`).
 
+### Fotos desde WhatsApp Web (página «Precios»)
+En vez de pegar la foto a mano, la app la trae del WhatsApp donde llegan las listas de los suplidores.
+1. **Conectar con WhatsApp Web** (al lado de «Leer foto de una lista»): sale un código QR. En el teléfono que recibe las listas: WhatsApp → ⋮ → Dispositivos vinculados → Vincular un dispositivo, y se escanea. Se hace una sola vez: la sesión queda en `data\whatsapp` y, si la PC se reinicia, la app entra sola.
+2. **Números → Agregar número:** el número de cada suplidor (con 809, 829 u 849), quién es (vendedor, oficina…) y a qué suplidor por foto pertenece (o «Nuevo suplidor por foto…»). Un suplidor puede tener varios números. Solo se buscan fotos de estos números.
+3. **Buscar imágenes:** revisa los chats de esos números y trae las fotos que llegaron en los últimos 3, 7, 15 o 30 días y todavía no se trajeron. La misma foto reenviada por dos números se trae una vez.
+4. Cada foto tiene **Leer y revisar** (la pantalla de revisión de siempre, con el suplidor ya puesto por el número) o **No es lista** (no vuelve a salir). Al guardar la lista, la foto queda «leída» y su copia temporal se borra.
+
+- WhatsApp Web corre dentro de la app, en la PC servidor, con el Chrome o Edge que ya tiene (sin ventana). Es una sola conexión para toda la app. **Solo lee** los chats de los números agregados: nunca envía mensajes.
+- **Desconectar** desvincula la PC del teléfono y borra la sesión guardada.
+- Con usuarios activados, solo el rol comprador ve el código QR y puede conectar, agregar números y buscar.
+- **Aviso:** WhatsApp no permite oficialmente automatizar WhatsApp Web; podría desvincular o bloquear el número. Si WhatsApp cambia su web, puede dejar de funcionar hasta actualizar la librería `whatsapp-web.js`.
+- Para que el servidor no se conecte solo al arrancar: `WHATSAPP=no` en `.env`. Para usar otro navegador: `WHATSAPP_NAVEGADOR=ruta\al\chrome.exe`.
+
 ## Bot del ERP y carpeta de entrada (vista «Archivos»)
 Es el mismo motor del sistema de Luis (`bot/motor_bot`): se le enseña una vez cómo bajar cada reporte y después lo repite solo.
 - **Agregar reporte:** nombre, tipo (ventas, existencia o lista de precios), módulo y la URL del ERP → **Grabar**. Se abre un navegador **en la PC donde corre la app**: haz los pasos y descarga el Excel; el bot guarda los pasos. En ventas se eligen los «Meses» del ERP (por ejemplo 3): la app guarda ese número y cada día sabe qué fechas bajó (del día 1 de hace N-1 meses hasta hoy).

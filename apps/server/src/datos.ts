@@ -425,7 +425,7 @@ export async function reprocesar(db: Db, id: number) {
 export const PARTES_BORRABLES = {
   reportes: 'Reportes cargados (ventas, existencia y lista de precios del ERP) y lo que sale de ellos',
   pedidos: 'Pedidos y su historial de envíos',
-  precios: 'Suplidores, sus precios, las listas por foto, la papelera y lo que la app recuerda de «Por revisar»',
+  precios: 'Suplidores, sus precios, las listas por foto (y las fotos traídas de WhatsApp), la papelera y lo que la app recuerda de «Por revisar»',
   decisiones: 'Decisiones guardadas: grupos de colores, descontinuados, sustitutos y columnas ignoradas',
   registro: 'Registro de eventos',
   habitos: 'Reparto aprendido: tus distribuciones leídas, lo aprendido de los pedidos y las ventas por mes',
@@ -441,7 +441,7 @@ export async function borrarDatos(db: Db, partes: ParteBorrable[]) {
       await q('delete from articulos');
       await q('delete from erp_precios'); await q('delete from erp_listas');
     }
-    if (p.has('precios')) { await q('delete from precio_fuentes'); await q('delete from precio_memoria'); await q(`delete from papelera where tipo = 'suplidor'`); }   // con items, historial y listas por foto
+    if (p.has('precios')) { await q('delete from whatsapp_fotos'); await q('delete from precio_fuentes'); await q('delete from precio_memoria'); await q(`delete from papelera where tipo = 'suplidor'`); }   // con items, historial y listas por foto
     if (p.has('decisiones')) for (const t of ['grupos_manual', 'descontinuados', 'sustitutos', 'columnas_ignoradas']) await q(`delete from ${t}`);
     if (p.has('registro')) await q('delete from eventos');
     if (p.has('habitos')) for (const t of ['reparto_habitos', 'ventas_mes', 'ventas_marca', 'marca_articulo']) await q(`delete from ${t}`);
