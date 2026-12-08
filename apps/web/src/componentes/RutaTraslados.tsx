@@ -1,0 +1,380 @@
+/* Traslados › Ruta: en qué orden pasar por las tiendas para recoger y dejar los equipos.
+   Entra lo que tú pones: lo que compras (sale del almacén según el reparto) y lo que aceptaste en «Mover». Ninguna sugerencia.
+   El orden lo calcula planearRuta (core/ruta.ts) con las distancias por carretera entre tiendas. */
+import { useEffect, useMemo, useState } from 'react';
+import { claveTraslado, fmt, fmtKm, fmtMin, type Traslado } from '@baldera/core/calculo';
+import { titulo } from '@baldera/core/colores';
+import { NOMBRE_ZONA, planearRuta, zonaDeEncargo, type PlanRuta, type ZonaRuta } from '@baldera/core/ruta';
+import { MODULOS, type Contexto, type Modelo, type Tienda } from '@baldera/core/tipos';
+import { api } from '../api.ts';
+import { repartoDe, useEstado, type Lineas } from '../estado.ts';
+import { MapaRecorrido, type PuntoRecorrido } from './MapaRuta.tsx';
+import { Ico } from './ui.tsx';
+
+/** Algo que se lleva en la ruta: un traslado entre tiendas o una entrega del pedido (del almacén a una tienda). */
+export type Mov = { g: Modelo; m: Traslado; pedido?: boolean };
+export type Ajustes = { salida: string; espera: number; volver: boolean };
+const ORDEN_ZONAS: ZonaRuta[] = ['Norte', 'Metro', 'Entre'];
+
+function leerAjustes(): Ajustes {
+  const base: Ajustes = { salida: '09:00', espera: 10, volver: true };
+  try { const { salida, espera, volver } = { ...base, ...JSON.parse(localStorage.getItem('ruta-ajustes-2') || '{}') }; return { salida, espera, volver }; } catch { return base; }
+}
+
+
+export const claveMov = (T: Tienda[], x: Mov) => (x.pedido ? 'p|' : '') + claveTraslado(x.m.codigo, T[x.m.de].id, T[x.m.a].id);
+
+/* Lo que entra en la ruta: lo que aceptaste y, si lo pides, las entregas del pedido (lo comprado sale del almacén hacia
+   cada tienda según el reparto). */
+export function armarLista(p: { movs: Mov[]; lineas: Lineas; modelos: { g: Modelo }[]; ctx: Contexto }): Mov[] {
+  const { ctx, lineas } = p, T = ctx.tiendas, almacen = T.findIndex(t => t.zona === 'Almacén');
+  const vistos = new Set<string>(), out: Mov[] = [];
+  const meter = (x: Mov) => { const k = claveMov(T, x); if (!vistos.has(k)) { vistos.add(k); out.push(x); } };
+  p.movs.forEach(meter);
+  if (almacen >= 0) for (const l of Object.values(lineas)) {
+    if (l.cantidad <= 0) continue;
+    const g = p.modelos.find(x => x.g.variantes.some(v => v.codigo === l.codigo))?.g; if (!g) continue;
+    const v = g.variantes.find(x => x.codigo === l.codigo)!;
+    for (const [i, q] of Object.entries(repartoDe(ctx, g, l.codigo, lineas))) {
+      const a = +i; if (q <= 0 || a === almacen) continue;
+      const r = ctx.ruta(almacen, a);
+      meter({ g, pedido: true, m: { codigo: l.codigo, color: v.color, hex: v.hex, de: almacen, a, q, sugerido: q, km: r.km, min: r.min, real: r.real, motivo: 'Pedido', destino: 'ok' } });
+    }
+  }
+  return out;
+}
+
+const reloj = (m: number) => { const r = Math.round(m); return `${Math.floor(r / 60) % 24}:${String(r % 60).padStart(2, '0')}`; };
+const aMinutos = (hhmm: string) => { const [h, m] = hhmm.split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+
+/** Lo que se hace en una parada, ya con horas y lo que va en el carro. */
+interface PasoHoja { n: number; tienda: number; llega: number; min: number; km: number; real: boolean; extra: boolean; deja: Mov[]; recoge: Mov[]; carro: number }
+
+/** Botón «Enviar a Luis» de la ruta (solo si la web de Luis está configurada). */
+export interface EnvioLuisRuta { enviar: () => void; enviando: boolean; conectado: boolean; error: string | null; total: number; ultimo: { ok: boolean; cuando: string; filas: number; mensaje?: string | null } | null }
+
+/** movs: lo que aceptaste en este módulo (sin lo que Luis ya marcó hecho). */
+export function RutaTraslados({ movs, luis }: { movs: Mov[]; luis?: EnvioLuisRuta }) {
+  const { modulo, ctx, modelos, lineas } = useEstado();
+  const T = ctx.tiendas;
+  const clave = (x: Mov) => claveMov(T, x);
+  const almacen = T.findIndex(t => t.zona === 'Almacén');
+
+  const [aj, setAj] = useState<Ajustes>(leerAjustes);
+  useEffect(() => { localStorage.setItem('ruta-ajustes-2', JSON.stringify(aj)); }, [aj]);
+  const [zonaSel, setZona] = useState<ZonaRuta>('Norte');
+  const [inicios, setInicios] = useState<Partial<Record<ZonaRuta, number | null>>>({});
+  const [extras, setExtras] = useState<Partial<Record<ZonaRuta, number[]>>>({});
+  const [bajando, setBajando] = useState(false);
+
+  const todos = useMemo(() => armarLista({ movs, lineas, modelos, ctx }), [movs, lineas, modelos, ctx]);
+
+  const porZona = new Map<ZonaRuta, Mov[]>();
+  for (const x of todos) { const z = zonaDeEncargo(T, x.m); porZona.set(z, [...(porZona.get(z) ?? []), x]); }
+  const zonas = ORDEN_ZONAS.filter(z => porZona.has(z) || (extras[z]?.length ?? 0) > 0);
+  const zona = zonas.includes(zonaSel) ? zonaSel : zonas[0] ?? 'Norte';
+  const deZona = porZona.get(zona) ?? [];
+  const incluidos = deZona;
+
+  const inicio: number | null = zona in inicios ? inicios[zona] ?? null : zona !== 'Metro' && almacen >= 0 ? almacen : null;
+  const volver = aj.volver && inicio != null;
+  const extrasZona = extras[zona] ?? [];
+
+  const plan: PlanRuta = useMemo(() => planearRuta(incluidos.map(x => x.m), ctx.ruta, { inicio, volver, extras: extrasZona }),
+    [incluidos.map(clave).join(';'), inicio, volver, extrasZona.join(','), ctx.ruta]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const [sel, setSel] = useState<number | null>(null);   // parada que se está mirando en el mapa
+  useEffect(() => { setSel(null); }, [plan]);
+
+  // hoja de ruta con horas
+  const salida = aMinutos(aj.salida), espera = Math.max(0, aj.espera || 0);
+  const pasos: PasoHoja[] = [];
+  let reloj0 = salida, carro = 0;
+  plan.paradas.forEach((p, k) => {
+    reloj0 += p.min;
+    const deja = p.deja.map(i => incluidos[i]), recoge = p.recoge.map(i => incluidos[i]);
+    carro += recoge.reduce((s, x) => s + x.m.q, 0) - deja.reduce((s, x) => s + x.m.q, 0);
+    pasos.push({ n: k + 1, tienda: p.tienda, llega: reloj0, min: p.min, km: p.km, real: p.real, extra: p.extra, deja, recoge, carro });
+    reloj0 += espera;
+  });
+  const fin = plan.vuelta ? reloj0 + plan.vuelta.min : reloj0 - (pasos.length ? espera : 0);
+  const maxCarro = Math.max(1, ...pasos.map(p => p.carro));
+  const unidades = incluidos.reduce((s, x) => s + x.m.q, 0);
+  const ahorro = { min: plan.unoPorUno.min - plan.min, km: plan.unoPorUno.km - plan.km };
+  const aproximados = plan.paradas.some(p => !p.real) || (plan.vuelta && !plan.vuelta.real);
+
+
+  const nombreMov = (x: Mov) => `${titulo(x.g.nombre)} ${x.m.color}`;
+  const deDonde = (x: Mov) => x.pedido ? 'del pedido' : 'de ' + T[x.m.de].corto;
+  const paraDonde = (x: Mov) => (x.pedido ? 'del pedido, ' : '') + 'para ' + T[x.m.a].corto;
+  const cuenta = (xs: Mov[]) => { const e = xs.filter(x => x.pedido).length, t = xs.length - e;
+    return [t ? `${t} traslado${t === 1 ? '' : 's'}` : '', e ? `${e} entrega${e === 1 ? '' : 's'} del pedido` : ''].filter(Boolean).join(' · ') || 'nada'; };
+  const opcionesSalida = T.map((t, i) => ({ t, i })).filter(({ t }) => t.lat != null && !t.especial)
+    .sort((a, b) => (a.t.zona === 'Almacén' ? -1 : 0) - (b.t.zona === 'Almacén' ? -1 : 0) || a.t.corto.localeCompare(b.t.corto));
+  const tiendasExtra = opcionesSalida.filter(({ i }) => i !== inicio && !extrasZona.includes(i) && (zona === 'Entre' || (T[i].zona === 'Metro') === (zona === 'Metro')));
+
+  // recorrido para el mapa y Google Maps: salida, paradas y vuelta
+  const puntosMapa: PuntoRecorrido[] = [
+    ...(inicio != null && pasos[0]?.tienda !== inicio ? [{ tienda: inicio, etiqueta: 'A', paso: null }] : []),
+    ...pasos.map(p => ({ tienda: p.tienda, etiqueta: p.n === 1 && p.tienda === inicio ? 'A · 1' : String(p.n), paso: p.n })),
+    ...(plan.vuelta && inicio != null && pasos[pasos.length - 1]?.tienda !== inicio ? [{ tienda: inicio, etiqueta: 'A', paso: null }] : []),
+  ];
+  const recorrido = puntosMapa.map(p => p.tienda);
+  const pasoSel = sel == null ? null : pasos.find(p => p.n === sel) ?? null;
+  const elegir = (n: number | null, desplazar = false) => {
+    setSel(n);
+    if (desplazar && n != null) document.getElementById(`parada-${n}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
+  const enlacesMaps = useMemo(() => enlacesGoogleMaps(recorrido.map(i => T[i])), [recorrido.join(',')]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* ---------- salidas: Excel e impresión ---------- */
+  const encabezado = ['Parada', 'Tienda', 'Llega', 'Min. desde la anterior', 'Km', 'Qué hacer', 'Cant.', 'Modelo y color', 'De / para'];
+  const filasHoja = (): (string | number)[][] => {
+    const f: (string | number)[][] = [];
+    if (inicio != null && pasos[0]?.tienda !== inicio) f.push(['Salida', T[inicio].erp, reloj(salida), '', '', 'Sale', '', '', '']);
+    for (const p of pasos) {
+      const cab = [p.n, T[p.tienda].erp, reloj(p.llega), Math.round(p.min), +p.km.toFixed(1)];
+      const acciones: (string | number)[][] = [
+        ...p.deja.map(x => ['Dejar', x.m.q, nombreMov(x), deDonde(x)]),
+        ...p.recoge.map(x => ['Recoger', x.m.q, nombreMov(x), paraDonde(x)]),
+      ];
+      if (!acciones.length) acciones.push(['Parada extra', '', '', '']);
+      acciones.forEach((a, k) => f.push([...(k ? ['', '', '', '', ''] : cab), ...a]));
+    }
+    if (plan.vuelta && inicio != null && pasos[pasos.length - 1]?.tienda !== inicio) f.push(['Fin', T[inicio].erp, reloj(fin), Math.round(plan.vuelta.min), +plan.vuelta.km.toFixed(1), 'Llega', '', '', '']);
+    return f;
+  };
+  const tituloHoja = `${NOMBRE_ZONA[zona]} · ${MODULOS[modulo]} · ${new Date().toLocaleDateString('es-DO')} · ${pasos.length} paradas · ${fmtMin(plan.min)} manejando (${fmtKm(plan.km)})`;
+  const bajarExcel = async () => {
+    setBajando(true);
+    try {
+      const blob = await api.rutaExcel(modulo, tituloHoja, encabezado, filasHoja());
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+      a.download = `Ruta_${NOMBRE_ZONA[zona].replace(/\s+/g, '_')}_${new Date().toISOString().slice(0, 10)}.xlsx`; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } finally { setBajando(false); }
+  };
+
+  if (!zonas.length) return (
+    <div className="space-y-3">
+      <div className="rounded-box border border-base-300 p-10 text-center opacity-70">
+        Todavía no hay nada tuyo que llevar en {MODULOS[modulo]}. En la ruta entra lo que compras (con su reparto a las tiendas) y lo que aceptas en «Mover».</div>
+      {luis && luis.total > 0 && <BotonLuis luis={luis} />}
+    </div>);
+
+  return (
+    <div className="space-y-4">
+      {zonas.length > 1 && (
+        <div className="flex gap-2 flex-wrap items-center">
+          {zonas.map(z => {
+            const xs = porZona.get(z) ?? [];
+            return (
+              <button key={z} className={`rounded-box border px-4 py-2 text-left cursor-pointer transition-colors ${z === zona ? 'border-primary ring-1 ring-primary bg-base-100' : 'border-base-300 bg-base-200/60 hover:border-base-content/30'}`} onClick={() => setZona(z)}>
+                <div className="font-bold text-sm">{NOMBRE_ZONA[z]}</div>
+                <div className="text-xs opacity-60">{cuenta(xs)} · {fmt(xs.reduce((s, x) => s + x.m.q, 0))} equipos</div>
+              </button>);
+          })}
+          <span className="text-xs opacity-60 max-w-xs">Van en rutas separadas porque entre Santo Domingo y el Norte hay más de 2 h de camino. Lo del almacén a Santo Domingo va en «Entre zonas».</span>
+        </div>
+      )}
+
+      <div className="flex gap-4 flex-wrap items-end">
+        <label className="flex flex-col gap-1 text-xs font-semibold opacity-80">Sale de
+          <select className="select select-sm w-52" value={inicio ?? ''} onChange={e => setInicios({ ...inicios, [zona]: e.target.value === '' ? null : Number(e.target.value) })}>
+            <option value="">La primera parada</option>
+            {opcionesSalida.map(({ t, i }) => <option key={i} value={i}>{t.corto}</option>)}
+          </select>
+        </label>
+        <label className="flex flex-col gap-1 text-xs font-semibold opacity-80">Hora de salida
+          <input type="time" className="input input-sm w-32" value={aj.salida} onChange={e => setAj({ ...aj, salida: e.target.value || '09:00' })} />
+        </label>
+        <label className="flex flex-col gap-1 text-xs font-semibold opacity-80">Minutos en cada tienda
+          <input type="number" min={0} max={240} className="input input-sm w-24" value={aj.espera} onFocus={e => e.target.select()} onChange={e => setAj({ ...aj, espera: Math.max(0, Math.min(240, Number(e.target.value) || 0)) })} />
+        </label>
+        <label className="flex flex-col gap-1 text-xs font-semibold opacity-80" title="Pasar por una tienda aunque no se mueva nada">Parada extra
+          <select className="select select-sm w-48" value="" onChange={e => { if (e.target.value !== '') setExtras({ ...extras, [zona]: [...extrasZona, Number(e.target.value)] }); }}>
+            <option value="">+ Agregar tienda…</option>
+            {tiendasExtra.map(({ t, i }) => <option key={i} value={i}>{t.corto}</option>)}
+          </select>
+        </label>
+        {extrasZona.map(i => (
+          <span key={i} className="badge badge-outline gap-1 self-end mb-1.5">Pasar por {T[i].corto}
+            <button aria-label={`Quitar ${T[i].corto}`} onClick={() => setExtras({ ...extras, [zona]: extrasZona.filter(j => j !== i) })}><Ico n="x" className="w-3 h-3" /></button></span>))}
+        {inicio != null && (
+          <div className="flex flex-col gap-1 text-xs font-semibold opacity-80">Al final
+            <div className="join">
+              <button className={`btn btn-sm join-item ${aj.volver ? 'btn-primary' : ''}`} onClick={() => setAj({ ...aj, volver: true })}>Vuelve a {T[inicio].corto}</button>
+              <button className={`btn btn-sm join-item ${!aj.volver ? 'btn-primary' : ''}`} onClick={() => setAj({ ...aj, volver: false })}>Termina en la última tienda</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Kpi t="Paradas" v={String(pasos.length)} s={`${cuenta(incluidos)} · ${fmt(unidades)} equipos`} />
+        <Kpi t="Manejando" v={fmtMin(plan.min)} s={`${fmtKm(plan.km)} · sin tráfico${aproximados ? ' · algún tramo aproximado' : ''}`} />
+        <Kpi t="Con las paradas" v={fmtMin(fin - salida)} s={`de ${reloj(salida)} a ${reloj(fin)}`} />
+        {ahorro.min >= 1
+          ? <Kpi t="Te ahorras" v={fmtMin(ahorro.min)} s={`${fmtKm(Math.max(0, ahorro.km))} menos que ir de uno en uno`} ok />
+          : <Kpi t="Te ahorras" v="—" s="Con estos traslados no hay un orden más corto" />}
+      </section>
+
+      <p className="text-xs opacity-60 -mt-1">Entra lo que compras (sale del almacén según el reparto) y lo que aceptaste en «Mover»: ninguna sugerencia. Toca una parada para verla en el mapa.</p>
+
+      <div className="grid lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] gap-5">
+        {/* ===== hoja de ruta ===== */}
+        <div>
+          <h3 className="font-bold mb-2">Hoja de ruta <span className="text-xs font-normal opacity-60">en este orden{!plan.exacta && ' · son muchas tiendas: es un orden muy bueno, puede no ser el mejor'}</span></h3>
+          {!pasos.length ? <div className="rounded-box border border-base-300 p-8 text-center opacity-70">No hay paradas en esta zona.</div> : (
+            <ol>
+              {inicio != null && pasos[0]?.tienda !== inicio && <Paso num="A" base nombre={T[inicio].corto} hora={<>sale {reloj(salida)}</>}><div className="text-sm opacity-60">Salida</div></Paso>}
+              {pasos.map(p => (
+                <li key={p.n} id={`parada-${p.n}`} className="scroll-mt-4">
+                  {(p.n > 1 || (inicio != null && p.tienda !== inicio)) && <TramoRuta min={p.min} km={p.km} real={p.real} />}
+                  <Paso num={String(p.n)} nombre={T[p.tienda].corto} activa={sel === p.n} onClick={() => elegir(sel === p.n ? null : p.n)}
+                    hora={p.n === 1 && p.tienda === inicio ? <>sale {reloj(salida)}</> : <>{reloj(p.llega)} <span className="text-xs font-normal opacity-60">llega</span></>}>
+                    {p.deja.map((x, k) => <Accion key={'d' + k} tipo="deja" x={x} otra={deDonde(x)} />)}
+                    {p.recoge.filter(x => !x.pedido).map((x, k) => <Accion key={'r' + k} tipo="recoge" x={x} otra={paraDonde(x)} />)}
+                    <RecogePedido xs={p.recoge.filter(x => x.pedido)} T={T} />
+                    {p.extra && !p.deja.length && !p.recoge.length && <div className="text-sm opacity-60 mt-1">Parada extra: no se mueve nada aquí.</div>}
+                    {(p.deja.length > 0 || p.recoge.length > 0) && (
+                      <div className="mt-2 pt-2 border-t border-dashed border-base-300 flex items-center gap-2 text-xs opacity-80">
+                        En el carro: <b className="num">{p.carro} {p.carro === 1 ? 'equipo' : 'equipos'}</b>
+                        <span className="flex-1 max-w-40 h-1.5 rounded bg-base-300 overflow-hidden"><i className="block h-full bg-info" style={{ width: `${p.carro / maxCarro * 100}%` }} /></span>
+                      </div>)}
+                  </Paso>
+                </li>))}
+              {plan.vuelta && inicio != null && pasos[pasos.length - 1]?.tienda !== inicio && (
+                <li>
+                  <TramoRuta min={plan.vuelta.min} km={plan.vuelta.km} real={plan.vuelta.real} />
+                  <Paso num="A" base nombre={T[inicio].corto} hora={<>{reloj(fin)} <span className="text-xs font-normal opacity-60">llega</span></>}><div className="text-sm opacity-60">Fin de la ruta · el carro vuelve vacío</div></Paso>
+                </li>)}
+            </ol>)}
+        </div>
+
+        {/* ===== lado derecho: el mapa se queda a la vista mientras bajas por la hoja ===== */}
+        <div>
+          <div className="lg:sticky lg:top-4 space-y-2">
+          {pasos.length > 0 && (
+            <div className="flex items-center gap-2 rounded-box border border-base-300 bg-base-100 px-2 py-1.5">
+              <button className="btn btn-sm btn-ghost btn-square" aria-label="Parada anterior" disabled={sel == null || sel <= 1} onClick={() => elegir(sel! - 1, true)}>‹</button>
+              <div className="flex-1 min-w-0 text-sm text-center leading-tight">
+                {pasoSel ? <>
+                  <div className="font-bold truncate">Parada {pasoSel.n} de {pasos.length} · {T[pasoSel.tienda].corto}</div>
+                  <div className="text-xs opacity-70 truncate">{pasoSel.n === 1 && pasoSel.tienda === inicio ? `sale ${reloj(salida)}` : `llega ${reloj(pasoSel.llega)} · ${fmtMin(pasoSel.min)} desde ${T[(pasoSel.n > 1 ? pasos[pasoSel.n - 2].tienda : inicio) ?? pasoSel.tienda].corto}`}
+                    {' · '}{[pasoSel.deja.length ? `deja ${pasoSel.deja.reduce((a, x) => a + x.m.q, 0)}` : '', pasoSel.recoge.length ? `recoge ${pasoSel.recoge.reduce((a, x) => a + x.m.q, 0)}` : ''].filter(Boolean).join(', ') || 'parada extra'}</div>
+                </> : <><div className="font-bold">Toda la ruta</div><div className="text-xs opacity-70">{pasos.length} paradas · usa › para seguirla parada por parada</div></>}
+              </div>
+              <button className="btn btn-sm btn-ghost btn-square" aria-label="Parada siguiente" disabled={sel != null && sel >= pasos.length} onClick={() => elegir(sel == null ? 1 : sel + 1, true)}>›</button>
+              {sel != null && <button className="btn btn-xs btn-ghost" onClick={() => elegir(null)}>Ver toda</button>}
+            </div>)}
+          {recorrido.length > 0 && <MapaRecorrido puntos={puntosMapa} sel={sel} onSel={n => elegir(n, true)} />}
+          {recorrido.length > 0 && (
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs opacity-70 px-1">
+              <span className="flex items-center gap-1.5"><span className="w-5 h-5 rounded-full border-2 border-base-content bg-base-100 grid place-items-center text-[10px] font-bold">A</span>salida / llegada</span>
+              <span className="flex items-center gap-1.5"><span className="w-5 h-5 rounded-full bg-primary text-primary-content grid place-items-center text-[10px] font-bold">3</span>orden de la parada</span>
+              <span className="flex items-center gap-1.5"><span className="w-5 h-1 rounded bg-primary" />›› sentido del camino</span>
+              <span className="flex items-center gap-1.5"><span className="w-5 border-t-2 border-dashed border-primary" />aproximado</span>
+              <span>Ctrl + rueda para acercar</span>
+            </div>)}
+          <div className="flex gap-2 flex-wrap items-start">
+            {luis && <BotonLuis luis={luis} />}
+            <button className="btn btn-sm btn-ghost border border-base-300" disabled={!pasos.length || bajando} onClick={bajarExcel}><Ico n="download" className="w-4 h-4" />Excel</button>
+            {pasos.length > 0 && enlacesMaps.map((u, k) => (
+              <a key={k} className="btn btn-sm btn-ghost border border-base-300" href={u} target="_blank" rel="noopener noreferrer" title="Abre la ruta en Google Maps (le pasa las ubicaciones de las tiendas)">
+                <Ico n="globe" className="w-4 h-4" />Google Maps{enlacesMaps.length > 1 ? ` ${k + 1}/${enlacesMaps.length}` : ''}</a>))}
+          </div>
+          </div>
+        </div>
+      </div>
+
+      <p className="text-xs opacity-60"><b>Cómo se calcula:</b> con las distancias por carretera entre tus tiendas (sin tráfico) busca el orden con menos tiempo manejando. La única regla es recoger antes de dejar; si en una tienda dejas y recoges, va en la misma parada.</p>
+    </div>
+  );
+}
+
+/** «Enviar a Luis»: manda todo lo aceptado (todos los módulos). */
+function BotonLuis({ luis }: { luis: EnvioLuisRuta }) {
+  return (
+    <div className="flex flex-col">
+      <button className="btn btn-sm btn-success" disabled={luis.enviando || !luis.conectado} onClick={luis.enviar}
+        title={luis.conectado ? 'Manda a la web de Luis lo mismo que ves en la Ruta, de todos los módulos: lo que compras (del almacén a cada tienda) y lo que aceptaste en «Mover». Reemplaza lo que le enviaste antes.' : `Sin conexión con la web de Luis${luis.error ? ': ' + luis.error : ''}`}>
+        {luis.enviando ? <span className="loading loading-spinner loading-xs" /> : <Ico n="upload" className="w-4 h-4" />}Enviar a Luis</button>
+      <span className={`text-[11px] mt-0.5 ${!luis.conectado || (luis.ultimo && !luis.ultimo.ok) ? 'text-error' : 'opacity-60'}`} title={luis.ultimo?.mensaje || undefined}>
+        {!luis.conectado ? 'Sin conexión con Luis'
+          : !luis.ultimo ? 'Todo lo aceptado · aún no enviado'
+          : luis.ultimo.ok ? `Enviado ${new Date(luis.ultimo.cuando).toLocaleString('es-DO', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })} · ${luis.ultimo.filas} traslados` : 'El último envío falló'}</span>
+    </div>);
+}
+
+function Kpi({ t, v, s, ok = false }: { t: string; v: string; s: string; ok?: boolean }) {
+  return (
+    <div className={`rounded-box p-4 border ${ok ? 'border-success/40 bg-success/5' : 'bg-base-200/60 border-base-300'}`}>
+      <div className="text-[11px] uppercase tracking-wider font-semibold opacity-60">{t}</div>
+      <div className={`text-3xl font-extrabold num ${ok ? 'text-success' : ''}`}>{v}</div>
+      <div className="text-xs opacity-60">{s}</div>
+    </div>);
+}
+
+function Paso({ num, base = false, nombre, hora, activa = false, onClick, children }: { num: string; base?: boolean; nombre: string; hora: React.ReactNode; activa?: boolean; onClick?: () => void; children: React.ReactNode }) {
+  return (
+    <div className="grid grid-cols-[2.25rem_minmax(0,1fr)] gap-3 items-start">
+      {(() => { const cls = `w-8 h-8 rounded-full grid place-items-center font-extrabold text-sm mt-2 ${base ? 'border-2 border-base-content/60 bg-base-200' : 'bg-primary text-primary-content'} ${activa ? 'ring-4 ring-primary/40' : ''}`;
+        return onClick ? <button className={cls + ' cursor-pointer'} aria-label={`Ver la parada ${num} (${nombre}) en el mapa`} aria-pressed={activa} onClick={onClick}>{num}</button> : <span className={cls}>{num}</span>; })()}
+      <div className={`rounded-box border bg-base-100 px-4 py-2.5 transition-colors ${activa ? 'border-primary ring-1 ring-primary' : 'border-base-300'} ${onClick ? 'cursor-pointer hover:border-base-content/30' : ''}`}
+        onClick={e => { if (onClick && !(e.target as HTMLElement).closest('button, a, input, summary')) onClick(); }}>
+        <div className="flex items-baseline gap-3 flex-wrap"><span className="font-bold">{nombre}</span>{activa && <span className="badge badge-xs badge-primary">en el mapa</span>}
+          <span className="ml-auto font-bold num">{hora}</span></div>
+        {children}
+      </div>
+    </div>);
+}
+
+/** En el almacén lo del pedido puede ser mucho: va en una sola línea que se abre para ver el detalle. */
+function RecogePedido({ xs, T }: { xs: Mov[]; T: Tienda[] }) {
+  if (!xs.length) return null;
+  const q = xs.reduce((s, x) => s + x.m.q, 0), tiendas = new Set(xs.map(x => x.m.a)).size;
+  return (
+    <details className="mt-1.5 text-sm group">
+      <summary className="flex items-center gap-2 cursor-pointer list-none">
+        <span className="badge badge-sm font-bold w-20 justify-center bg-warning/15 text-warning border-0">↑ Recoge</span>
+        <b className="num text-base">{q}</b><span>equipos del pedido para {tiendas} tienda{tiendas === 1 ? '' : 's'}</span>
+        <span className="text-xs opacity-60 group-open:hidden">ver detalle ▾</span><span className="text-xs opacity-60 hidden group-open:inline">ocultar ▴</span>
+      </summary>
+      <ul className="mt-1 ml-[5.5rem] space-y-0.5">{xs.map((x, k) => (
+        <li key={k} className="flex items-center gap-2 text-xs"><b className="num">{x.m.q}</b><span className="swatch" style={{ background: x.m.hex }} />{titulo(x.g.nombre)} {x.m.color}<span className="opacity-60">para {T[x.m.a].corto}</span></li>))}</ul>
+    </details>);
+}
+
+function TramoRuta({ min, km, real }: { min: number; km: number; real: boolean }) {
+  return (
+    <div className="grid grid-cols-[2.25rem_minmax(0,1fr)] gap-3">
+      <span className="justify-self-center w-0.5 h-7 bg-[repeating-linear-gradient(var(--color-base-300)_0_5px,transparent_5px_9px)]" />
+      <span className="text-xs opacity-70 self-center"><b className="num">{fmtMin(min)}</b> · {fmtKm(km)}{!real && ' · aprox.'}{min >= 40 && <span className="text-warning font-semibold"> · tramo largo</span>}</span>
+    </div>);
+}
+
+function Accion({ tipo, x, otra }: { tipo: 'recoge' | 'deja'; x: Mov; otra: string }) {
+  return (
+    <div className="flex items-center gap-2 mt-1.5 text-sm flex-wrap">
+      <span className={`badge badge-sm font-bold w-20 justify-center ${tipo === 'recoge' ? 'bg-warning/15 text-warning border-0' : 'bg-success/15 text-success border-0'}`}>{tipo === 'recoge' ? '↑ Recoge' : '↓ Deja'}</span>
+      <b className="num text-base">{x.m.q}</b><span className="swatch" style={{ background: x.m.hex }} title={x.m.color} />
+      <span>{titulo(x.g.nombre)} {x.m.color}</span><span className="text-xs opacity-60">{otra}</span>
+    </div>);
+}
+
+/** Enlaces de Google Maps con la ruta en orden. Google admite pocas paradas por enlace: si son muchas, va en tramos. */
+function enlacesGoogleMaps(ts: Tienda[]): string[] {
+  const p = ts.filter(t => t?.lat != null && t.lng != null).map(t => `${t.lat},${t.lng}`)
+    .filter((x, k, a) => k === 0 || x !== a[k - 1]);
+  if (p.length < 2) return [];
+  const POR = 10, out: string[] = [];   // origen + 8 intermedias + destino
+  for (let i = 0; i < p.length - 1; i += POR - 1) {
+    const t = p.slice(i, i + POR);
+    const u = new URL('https://www.google.com/maps/dir/');
+    u.searchParams.set('api', '1'); u.searchParams.set('origin', t[0]); u.searchParams.set('destination', t[t.length - 1]);
+    if (t.length > 2) u.searchParams.set('waypoints', t.slice(1, -1).join('|'));
+    u.searchParams.set('travelmode', 'driving');
+    out.push(u.toString());
+  }
+  return out;
+}

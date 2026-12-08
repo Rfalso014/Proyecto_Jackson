@@ -12,7 +12,9 @@
     "./tipos": "./src/tipos.ts",
     "./pedido-ui": "./src/pedido-ui.ts",
     "./precios": "./src/precios.ts",
-    "./lista-foto": "./src/lista-foto.ts"
+    "./lista-foto": "./src/lista-foto.ts",
+    "./ruta": "./src/ruta.ts",
+    "./luis": "./src/luis.ts"
   },
   "scripts": {
     "test": "vitest run",

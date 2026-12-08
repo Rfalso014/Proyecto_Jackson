@@ -9,7 +9,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameS
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tipoDeReporte, type Modulo } from '@baldera/core';
+import { moduloDeExistencia, tipoDeReporte, type Modulo } from '@baldera/core';
 import type { Db } from './db.ts';
 import * as D from './datos.ts';
 import * as P from './precios.ts';
@@ -121,8 +121,15 @@ async function procesarArchivo(db: Db, ruta: string) {
     } catch (e) { aErrores(ruta, (e as Error).message, { ...meta, tipo }); }
     return;
   }
-  // la existencia es de un módulo; las ventas (la facturación) se sacan una sola vez y sirven para todos
-  if (!meta.modulo && tipo === 'existencia') return aErrores(ruta, `No se sabe de qué módulo es esta existencia. Ponle en el nombre _ep, _claro o _acc (por ejemplo «existencia_ep.xlsx»), o descárgala con el bot.`, { ...meta, tipo });
+  // la existencia es de un módulo; las ventas (la facturación) se sacan una sola vez y sirven para todos.
+  // Si no lo dice el nombre (p. ej. «ExportXls(3).xlsx», tal como sale del ERP), se mira qué artículos trae.
+  let nota = '';
+  if (!meta.modulo && tipo === 'existencia') {
+    const g = moduloDeExistencia(datos);
+    if (!g.modulo) return aErrores(ruta, `Esta existencia no trae artículos «EP», así que no se sabe si es de Claro o de Accesorios. Ponle en el nombre _claro o _acc (por ejemplo «existencia_claro.xlsx»), o descárgala con el bot.`, { ...meta, tipo });
+    meta.modulo = g.modulo;
+    if (g.otros) nota = ` Trae ${g.ep} artículos «EP» y ${g.otros} de otros (Claro): en Equipos propios solo se usan los «EP».`;
+  }
   // unas ventas generales nuevas reemplazan a las que había
   if (tipo === 'ventas' && !meta.modulo) for (const p of pendientes()) if (p.tipo === 'ventas' && !p.modulo) archivar(p.ruta, 'ventas');
   // a pendientes, con lo que se sabe, hasta que llegue su pareja
@@ -131,7 +138,7 @@ async function procesarArchivo(db: Db, ruta: string) {
   quitarMeta(ruta);
   registrar({ archivo: basename(ruta), fecha: hoyIso(), estado: 'esperando', tipo, modulo: meta.modulo, origen: meta.origen,
     mensaje: tipo === 'ventas' && !meta.modulo ? 'Ventas recibidas (sirven para todos los módulos): se juntan con la existencia de cada módulo.'
-      : `${NOMBRE_TIPO[tipo]} de ${NOMBRE_MOD[meta.modulo!]} recibido: espera ${tipo === 'ventas' ? 'la existencia' : 'las ventas'} para cargar.` });
+      : `${NOMBRE_TIPO[tipo]} de ${NOMBRE_MOD[meta.modulo!]} recibido: espera ${tipo === 'ventas' ? 'la existencia' : 'las ventas'} para cargar.${nota}` });
 }
 
 function pendientes(): (Meta & { ruta: string })[] {

@@ -13,6 +13,7 @@ import { Traslados } from './componentes/Traslados.tsx';
 import { CoberturaBarra } from './componentes/Cobertura.tsx';
 import { Precios, preciosDePedido } from './componentes/Precios.tsx';
 import { AvisoNuevos, hayNuevos, useNuevos } from './componentes/Nuevos.tsx';
+import { AvisosLuis } from './componentes/TrasladosLuis.tsx';
 
 /* Lo que no se usa al abrir la web se descarga cuando se abre (la web abre más rápido). */
 const Tiendas = lazy(() => import('./componentes/Tiendas.tsx').then(m => ({ default: m.Tiendas })));
@@ -41,6 +42,8 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
   const [tema, setTema] = useState(() => document.documentElement.dataset.theme || 'baldera-noche');
   const [busqueda, setBusqueda] = useState('');
   const [vista, setVista] = useState<Vista>(() => (localStorage.getItem('ac_vista') as Vista) || 'compra');
+  // otras pantallas piden cambiar de sección con el evento «ac-ir» (por ejemplo, «Mover» en Alertas)
+  useEffect(() => { const f = (e: Event) => setVista((e as CustomEvent<Vista>).detail); window.addEventListener('ac-ir', f); return () => window.removeEventListener('ac-ir', f); }, []);
   const [cargaVista, setCargaVista] = useState<number | null>(null);
   const [excelCorreo, setExcelCorreo] = useState<string | null>(null);
   const [sel, setSel] = useState<string | null>(null);
@@ -167,6 +170,7 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
         </header>
 
         <AvisoNuevos aviso={aviso} soloLectura={soloLectura} onColocado={() => setCargaVista(null)} />
+        <AvisosLuis aviso={aviso} />
 
         {qAn.isError ? <div className="p-10"><div className="alert alert-error">No se pudo cargar el análisis: {(qAn.error as Error).message}</div></div>
           : !estado ? <Cargando texto="Cargando análisis…" />

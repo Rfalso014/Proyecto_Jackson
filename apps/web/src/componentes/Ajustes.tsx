@@ -55,6 +55,8 @@ export function Ajustes() {
         </div>}
       </Seccion>
 
+      <ConexionLuis />
+
       {/* ---- tiendas ---- */}
       <Seccion titulo="Tiendas" sub="Inactiva = cerrada: solo dona mercancía, nunca recibe.">
         <table className="table table-sm">
@@ -191,5 +193,34 @@ function Respaldos({ aviso }: { aviso: (t: string, k?: 'success' | 'error') => v
       {!q.data?.respaldos.length ? <div className="text-sm opacity-60">Todavía no hay respaldos.</div> : (
         <table className="table table-sm"><tbody>{q.data.respaldos.map(r => (
           <tr key={r.archivo}><td className="font-mono text-xs">{r.archivo}</td><td className="text-sm">{new Date(r.fecha).toLocaleString('es-DO')}</td><td className="text-right num text-sm">{(r.bytes / 1024 / 1024).toFixed(1)} MB</td></tr>))}</tbody></table>)}
+    </Seccion>);
+}
+
+/* Conexión con la web de Luis: solo muestra el estado. La dirección y la llave se ponen en app\.env; la llave nunca se muestra. */
+function ConexionLuis() {
+  const { aviso } = useEstado();
+  const q = useQuery({ queryKey: ['luis', 'estado'], queryFn: api.luisEstado, staleTime: 60_000, retry: false });
+  const [probando, setProbando] = useState(false);
+  const probar = async () => {
+    setProbando(true);
+    try { const r = await q.refetch(); aviso(r.data?.conectado ? 'Conectado con Luis' : r.data?.error || 'Sin conexión con Luis', r.data?.conectado ? 'success' : 'warning'); }
+    finally { setProbando(false); }
+  };
+  const e = q.data;
+  return (
+    <Seccion titulo="Conexión con Luis" sub="Enviar tus sugerencias de traslado, ver y poner traslados por IMEI, equipos por vencer y avisos."
+      accion={<button className="btn btn-sm" disabled={probando || !e?.configurada} onClick={probar}>{probando ? <span className="loading loading-spinner loading-xs" /> : <Ico n="refresh" className="w-4 h-4" />}Probar conexión</button>}>
+      {!e ? <span className="loading loading-spinner loading-sm" /> : <div className="text-sm space-y-2">
+        <div className="flex gap-2 items-center"><span className="opacity-60 w-28">Estado</span>
+          {!e.configurada ? <span className="badge badge-ghost">sin configurar</span> : e.conectado ? <span className="badge badge-success">conectado{e.nombre ? ` · ${e.nombre}` : ''}</span> : <span className="badge badge-warning">sin conexión</span>}
+          {e.error && <span className="text-error text-xs">{e.error}</span>}</div>
+        <div className="flex gap-2"><span className="opacity-60 w-28">Dirección</span><span className="font-mono text-xs">{e.direccion || '—'}</span></div>
+        <div className="flex gap-2"><span className="opacity-60 w-28">Llave</span><span>{e.conLlave ? 'configurada' : 'no hace falta (la web de Luis está en esta PC)'}</span></div>
+        {e.conectado && <div className="flex gap-2"><span className="opacity-60 w-28">Permisos</span><span className="text-xs">{e.permisos.join(' · ') || '—'}</span></div>}
+        <div className="flex gap-2"><span className="opacity-60 w-28">Último envío</span><span>{e.ultimoEnvio
+          ? `${new Date(e.ultimoEnvio.cuando).toLocaleString('es-DO')} · ${e.ultimoEnvio.ok ? `${e.ultimoEnvio.filas} traslados, ${e.ultimoEnvio.equipos} equipos${e.ultimoEnvio.cambiaron === false ? ' (Luis ya la tenía)' : ''}` : `falló: ${e.ultimoEnvio.mensaje}`}`
+          : 'todavía no'}</span></div>
+        {!e.configurada && <div className="text-xs opacity-70 pt-1">Para conectar: pon en <span className="font-mono">app\.env</span> la línea <span className="font-mono">LUIS_API_URL=http://127.0.0.1:8002/api/v1</span> (la web de Luis en esta PC) y reinicia el Asistente. En local no hace falta llave.</div>}
+      </div>}
     </Seccion>);
 }

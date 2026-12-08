@@ -42,6 +42,8 @@ const P: Record<string, ReactNode> = {
   phone: <path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z" />,
   unlink: <path d="M10 14a5 5 0 0 0 7 0l1.5-1.5M14 10a5 5 0 0 0-7 0L5.5 11.5M4 4l16 16" />,
   arrowLeft: <path d="M19 12H5M11 6l-6 6 6 6" />,
+  chevDown: <path d="M6 9l6 6 6-6" />,
+  inbox: <><path d="M4 13l2.5-7h11L20 13v6H4z" /><path d="M4 13h4.5l1 2h5l1-2H20" /></>,
   arrowRight: <path d="M5 12h14M13 6l6 6-6 6" />,
 };
 export const Ico = ({ n, className = 'w-5 h-5' }: { n: keyof typeof P | string; className?: string }) => (

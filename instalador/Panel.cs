@@ -146,9 +146,9 @@ namespace Asistente
             cuerpo.Controls.Add(barra, 0, 0); cuerpo.Controls.Add(direccion, 0, 1); cuerpo.Controls.Add(rejilla, 0, 2); cuerpo.Controls.Add(marco, 0, 3);
             Controls.Add(cuerpo); Controls.Add(new Encabezado());
 
-            iniciar.Click += (s, e) => Tarea("Encendiendo…", () => { sv.Iniciar(); Comprobar(); });
+            iniciar.Click += (s, e) => Tarea("Encendiendo…", () => { sv.Iniciar(Log); Comprobar(); });
             apagar.Click += (s, e) => Tarea("Apagando…", () => { sv.Apagar(); Log("Programa apagado."); });
-            reiniciar.Click += (s, e) => Tarea("Reiniciando…", () => { sv.Apagar(); sv.Iniciar(); Comprobar(); });
+            reiniciar.Click += (s, e) => Tarea("Reiniciando…", () => { sv.Apagar(); sv.Iniciar(Log); Comprobar(); });
             abrir.Click += (s, e) => AbrirPagina();
             respaldar.Click += (s, e) => Tarea("Respaldando…", Respaldar);
             actualizar.Click += (s, e) => Tarea("Buscando actualización…", HacerActualizacion);
@@ -202,17 +202,29 @@ namespace Asistente
             }
         }
 
+        /// <summary>Sin clave: si esta PC ya tiene acceso a GitHub lo baja de ahí; si no, se elige el InstalarAsistente.exe nuevo.</summary>
         void HacerActualizacion()
         {
-            Log("Descargando de GitHub (rama " + Ajustes.Rama + ")…");
-            var paquete = GitHub.BajarPaquete(() => Pedido("Token de GitHub", "El repositorio es privado. Pega un token de GitHub con permiso de solo lectura (o la ruta del .txt que lo tiene). Se guardará en el Administrador de credenciales de Windows."));
+            byte[] paquete = null;
+            if (GitHub.HayAcceso())
+            {
+                Log("Descargando de GitHub (rama " + Ajustes.Rama + ")…");
+                try { paquete = GitHub.BajarPaquete(null); }
+                catch (IOException e) { Log(e.Message); }
+            }
+            if (paquete == null)
+            {
+                var f = (string)Invoke((Func<string>)(() =>
+                {
+                    using (var d = new OpenFileDialog { Title = "Elige el InstalarAsistente.exe nuevo", Filter = "Instalador o paquete (*.exe;*.pkg)|*.exe;*.pkg|Todos|*.*" })
+                        return d.ShowDialog(this) == DialogResult.OK ? d.FileName : null;
+                }));
+                if (f == null) { Log("Para actualizar, elige el InstalarAsistente.exe nuevo (o ábrelo: también actualiza sin tocar los datos)."); return; }
+                Log("Leyendo " + Path.GetFileName(f) + "…");
+                paquete = Paquete.DeArchivo(f);
+            }
             var hecha = Actualizar.Ejecutar(sv, paquete, Log);
             if (hecha != null) BeginInvoke((Action)(() => version.Text = Etiqueta()));
-        }
-
-        string Pedido(string titulo, string explicacion)
-        {
-            return (string)Invoke((Func<string>)(() => Dialogo.Pedir(this, titulo, explicacion, true)));
         }
 
         void Log(string t)
@@ -295,25 +307,12 @@ namespace Asistente
             return i >= 0 && i + 1 < a.Length ? a[i + 1] : null;
         }
 
-        public static int PuertoDe(string raiz)
-        {
-            var f = Path.Combine(raiz, "panel.ini");
-            try
-            {
-                if (File.Exists(f))
-                    foreach (var l in File.ReadAllLines(f))
-                        if (l.StartsWith("puerto=")) return int.Parse(l.Substring(7).Trim());
-            }
-            catch (Exception) { }
-            return Ajustes.PuertoPorDefecto;
-        }
-
         [STAThread]
         static int Main(string[] a)
         {
             var raiz = Path.GetDirectoryName(Application.ExecutablePath);
             if (Argumento(a, "--raiz") != null) raiz = Path.GetFullPath(Argumento(a, "--raiz"));
-            var sv = new Servidor(raiz, PuertoDe(raiz));
+            var sv = new Servidor(raiz, Servidor.PuertoGuardado(raiz));
             var salida = Argumento(a, "--log");
             Action<string> log = t =>
             {
@@ -325,11 +324,11 @@ namespace Asistente
                 if (a.Contains("--actualizar"))
                 {
                     var desde = Argumento(a, "--desde");
-                    var p = desde != null ? File.ReadAllBytes(desde) : GitHub.BajarPaquete(null);
+                    var p = desde != null ? Paquete.DeArchivo(desde) : GitHub.BajarPaquete(null);
                     Actualizar.Ejecutar(sv, p, log);
                     return 0;
                 }
-                if (a.Contains("--iniciar")) { sv.Iniciar(); if (!sv.EsperarArriba(120)) throw new IOException(sv.FinDelLog(12)); log("encendido"); return 0; }
+                if (a.Contains("--iniciar")) { sv.Iniciar(log); if (!sv.EsperarArriba(120)) throw new IOException(sv.FinDelLog(12)); log("encendido"); return 0; }
                 if (a.Contains("--apagar")) { sv.Apagar(); log("apagado"); return 0; }
                 if (a.Contains("--estado")) { log(sv.Encendido() ? "encendido" : "apagado"); return 0; }
                 if (a.Contains("--respaldar")) { sv.CopiaDeBase("manual", log); return 0; }

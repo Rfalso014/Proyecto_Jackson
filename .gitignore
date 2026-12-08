@@ -12,3 +12,4 @@ bot/.venv/
 bot/**/__pycache__/
 ocr/__pycache__/
 instalador/salida/
+apps/server/.wwebjs_cache/

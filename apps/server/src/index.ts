@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import multipart from '@fastify/multipart';
 import estatico from '@fastify/static';
-import { correoPedido, hojasDeLibro, libroPedido, libroTraslados, MODULOS, todosLosTraslados, type LineaPedido, type Modulo } from '@baldera/core';
+import { correoPedido, hojasDeLibro, libroPedido, libroRuta, libroTraslados, movsAceptados, MODULOS, todosLosTraslados, type LineaPedido, type Modelo, type Modulo, type Traslado } from '@baldera/core';
 import { conectar } from './db.ts';
 import * as D from './datos.ts';
 import * as P from './precios.ts';
@@ -16,6 +16,7 @@ import * as FT from './fotos.ts';
 import * as H from './habitos.ts';
 import * as WA from './whatsapp.ts';
 import { registrarAuth } from './auth.ts';
+import { registrarLuis } from './luis.ts';
 import { DIR_RESPALDOS, iniciarRespaldos, listarRespaldos, respaldarAhora } from './respaldos.ts';
 
 const aqui = dirname(fileURLToPath(import.meta.url));
@@ -34,6 +35,13 @@ const modulo = (m: unknown): Modulo => {
   throw Object.assign(new Error('Módulo inválido'), { statusCode: 400 });
 };
 const cobDe = (x: unknown) => { const n = Number(x); return isFinite(n) && n > 0 && n <= 365 ? n : 15; };
+const malo = (m: string) => Object.assign(new Error(m), { statusCode: 400 });
+/** Código de artículo: texto (o número) no vacío de hasta 40 letras. Si no, error 400 (antes se guardaba «undefined»). */
+const codigoDe = (x: unknown) => {
+  const c = typeof x === 'string' || typeof x === 'number' ? String(x).trim() : '';
+  if (!c || c.length > 40) throw malo('Falta el código del artículo (o es muy largo).');
+  return c;
+};
 
 /* Protección simple contra peticiones de otros sitios (no hay login):
    toda petición que cambia datos debe traer este encabezado, que un sitio ajeno no puede enviar sin permiso. */
@@ -41,6 +49,9 @@ app.addHook('onRequest', async (req, rep) => {
   if (req.url.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.headers['x-asistente'] !== '1')
     return rep.code(403).send({ error: 'Petición no permitida' });
 });
+
+// un cuerpo «null» se toma como vacío: así cada ruta responde con su mensaje (400) y no con «Error interno»
+app.addHook('preValidation', async req => { if (req.body === null) req.body = {}; });
 
 registrarAuth(app, db);
 
@@ -77,8 +88,9 @@ app.post('/api/datos/borrar', async req => {
   return { respaldo, partes, bot };
 });
 app.get('/api/rutas', async () => D.rutas(db, true));
+registrarLuis(app, db);   // conexión con la web de Luis (la llave queda en el servidor)
 app.put('/api/tiendas/:id', async req => {
-  const id = Number((req.params as { id: string }).id), b = req.body as { activa?: boolean };
+  const id = idDe(req), b = req.body as { activa?: boolean };
   if (typeof b.activa !== 'boolean') throw Object.assign(new Error('Falta "activa"'), { statusCode: 400 });
   await db.q('update tiendas set activa = $1 where id = $2', [b.activa, id]);
   await D.registrar(db, 'tienda', '', { id, activa: b.activa }, req.usuario?.usuario);
@@ -171,9 +183,9 @@ app.post('/api/cargas', async req => {
 
 app.put('/api/descontinuados', async req => {
   const b = req.body as { modulo: string; codigo: string; valor: boolean };
-  const m = modulo(b.modulo);
-  if (b.valor) await db.q('insert into descontinuados (modulo, codigo) values ($1,$2) on conflict do nothing', [m, String(b.codigo)]);
-  else await db.q('delete from descontinuados where modulo = $1 and codigo = $2', [m, String(b.codigo)]);
+  const m = modulo(b.modulo), codigo = codigoDe(b.codigo);
+  if (b.valor) await db.q('insert into descontinuados (modulo, codigo) values ($1,$2) on conflict do nothing', [m, codigo]);
+  else await db.q('delete from descontinuados where modulo = $1 and codigo = $2', [m, codigo]);
   return { ok: true };
 });
 app.get('/api/ajustes', async req => D.ajustes(db, modulo((req.query as Record<string, string>).modulo)));
@@ -219,7 +231,7 @@ app.put('/api/columnas', async req => {
   await D.registrar(db, 'columna', '', b, req.usuario?.usuario);
   return { ok: true };
 });
-app.post('/api/cargas/:id/reprocesar', async req => D.reprocesar(db, Number((req.params as { id: string }).id)));
+app.post('/api/cargas/:id/reprocesar', async req => D.reprocesar(db, idDe(req)));
 app.put('/api/sustitutos', async req => {
   const b = req.body as { modulo: string; a?: string; b?: string; quitar?: string };
   const m = modulo(b.modulo);
@@ -230,9 +242,9 @@ app.put('/api/sustitutos', async req => {
 });
 app.put('/api/grupos', async req => {
   const b = req.body as { modulo: string; codigo: string; base: string | null };
-  const m = modulo(b.modulo);
-  if (b.base) await db.q('insert into grupos_manual (modulo, codigo, base) values ($1,$2,$3) on conflict (modulo, codigo) do update set base = excluded.base', [m, String(b.codigo), String(b.base).toUpperCase()]);
-  else await db.q('delete from grupos_manual where modulo = $1 and codigo = $2', [m, String(b.codigo)]);
+  const m = modulo(b.modulo), codigo = codigoDe(b.codigo);
+  if (b.base) await db.q('insert into grupos_manual (modulo, codigo, base) values ($1,$2,$3) on conflict (modulo, codigo) do update set base = excluded.base', [m, codigo, String(b.base).toUpperCase()]);
+  else await db.q('delete from grupos_manual where modulo = $1 and codigo = $2', [m, codigo]);
   return { ok: true };
 });
 
@@ -241,9 +253,10 @@ app.put('/api/pedidos/actual', async req => {
   const b = req.body as { modulo: string; lineas: LineaPedido[] };
   if (!Array.isArray(b.lineas) || b.lineas.length > 2000) throw Object.assign(new Error('Líneas inválidas'), { statusCode: 400 });
   const lineas = b.lineas.map(l => ({
-    codigo: String(l.codigo), cantidad: Math.max(0, Math.round(Number(l.cantidad) || 0)), origen: String(l.origen || ''),
+    codigo: codigoDe(l?.codigo), cantidad: Math.max(0, Math.round(Number(l.cantidad) || 0)), origen: String(l.origen || ''),
     reparto: l.reparto && typeof l.reparto === 'object' ? Object.fromEntries(Object.entries(l.reparto).map(([k, v]) => [String(Number(k)), Math.max(0, Math.round(Number(v) || 0))])) : null,
     disponible: l.disponible == null || l.disponible === ('' as unknown) ? null : Math.max(0, Math.round(Number(l.disponible) || 0)),
+    tocadas: Array.isArray(l.tocadas) ? [...new Set(l.tocadas.map(x => String(Number(x))).filter(x => x !== 'NaN'))].slice(0, 500) : null,
   }));
   return D.guardarLineas(db, modulo(b.modulo), lineas);
 });
@@ -253,7 +266,7 @@ async function paraPedido(q: Record<string, string>, id: number) {
   return { m, an, ctx: await D.contexto(db, an), p: await D.leerPedido(db, id, m) };
 }
 app.get('/api/pedidos/:id/excel', async (req, rep) => {
-  const { m, an, ctx, p } = await paraPedido(req.query as Record<string, string>, Number((req.params as { id: string }).id));
+  const { m, an, ctx, p } = await paraPedido(req.query as Record<string, string>, idDe(req));
   const buf = libroPedido(an, ctx, p);
   await D.registrar(db, 'excel', m, { pedido: p.id }, req.usuario?.usuario);
   const nombre = `Compra_${m}_${new Date().toISOString().slice(0, 10)}.xlsx`;
@@ -261,7 +274,7 @@ app.get('/api/pedidos/:id/excel', async (req, rep) => {
     .header('Content-Disposition', `attachment; filename="${nombre}"`).send(Buffer.from(buf));
 });
 app.post('/api/pedidos/:id/correo', async req => {
-  const { m, an, ctx, p } = await paraPedido(req.query as Record<string, string>, Number((req.params as { id: string }).id));
+  const { m, an, ctx, p } = await paraPedido(req.query as Record<string, string>, idDe(req));
   const c = correoPedido(an, ctx, p);
   await D.registrar(db, 'correo', m, { pedido: p.id }, req.usuario?.usuario);
   return c;
@@ -272,13 +285,56 @@ app.get('/api/traslados/excel', async (req, rep) => {
   const an = await D.analisis(db, m, cobDe(q.cob)), ctx = await D.contexto(db, an), p = await D.pedidoActual(db, m);
   const lineas = Object.fromEntries(p.lineas.map(l => [l.codigo, l]));
   const max = Number(q.maxMin) > 0 ? Number(q.maxMin) : Infinity;
-  const tras = todosLosTraslados(ctx, an.modelos, lineas, q.solo !== '0', max);
+  // aceptados=1: solo lo que aceptaste en «Qué mover» (lo que va a Luis), con tus cantidades
+  let tras = todosLosTraslados(ctx, an.modelos, lineas, q.solo !== '0', max);
+  if (q.aceptados === '1') {
+    // lo aceptado que ya no sale en las sugerencias de hoy no va (igual que en la Ruta)
+    const hoy = new Set(todosLosTraslados(ctx, an.modelos, lineas, false).flatMap(x => x.moves.map(mv => `${mv.codigo}|${mv.de}|${mv.a}`)));
+    const porModelo = new Map<string, { g: Modelo; moves: Traslado[] }>();
+    for (const { g, m: mv } of movsAceptados(ctx, an.modelos, await D.aceptados(db, m))) if (g && hoy.has(`${mv.codigo}|${mv.de}|${mv.a}`)) (porModelo.get(g.id) ?? porModelo.set(g.id, { g, moves: [] }).get(g.id)!).moves.push(mv);
+    tras = [...porModelo.values()];
+  }
   const buf = libroTraslados(an, tras);
   // qué equipos se mueven, de dónde y a dónde (para el registro)
   const movimientos = tras.flatMap(x => x.moves.map(mv => ({ codigo: mv.codigo, nombre: x.g.nombre, color: mv.color, de: ctx.tiendas[mv.de]?.corto ?? '', a: ctx.tiendas[mv.a]?.corto ?? '', q: mv.q, min: Math.round(mv.min) }))).slice(0, 600);
   await D.registrar(db, 'excel_traslados', m, { unidades: movimientos.reduce((s, x) => s + x.q, 0), movimientos }, req.usuario?.usuario);
   return rep.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     .header('Content-Disposition', `attachment; filename="Traslados_${m}_${new Date().toISOString().slice(0, 10)}.xlsx"`).send(Buffer.from(buf));
+});
+app.post('/api/traslados/ruta/excel', async (req, rep) => {
+  const b = req.body as { modulo?: string; titulo?: string; encabezado?: unknown; filas?: unknown };
+  const m = modulo(String(b.modulo ?? ''));
+  const celda = (x: unknown) => typeof x === 'number' && isFinite(x) ? x : String(x ?? '').slice(0, 300);
+  if (!Array.isArray(b.encabezado) || !Array.isArray(b.filas) || b.filas.length > 3000) throw Object.assign(new Error('Datos inválidos'), { statusCode: 400 });
+  const encabezado = b.encabezado.slice(0, 20).map(x => String(x ?? '').slice(0, 60));
+  const filas = (b.filas as unknown[]).map(f => (Array.isArray(f) ? f : []).slice(0, 20).map(celda));
+  const buf = libroRuta(String(b.titulo ?? 'Ruta de traslados').slice(0, 200), encabezado, filas);
+  return rep.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    .header('Content-Disposition', `attachment; filename="Ruta_traslados_${m}_${new Date().toISOString().slice(0, 10)}.xlsx"`).send(Buffer.from(buf));
+});
+app.get('/api/traslados/aceptados', async req => {
+  const q = req.query as Record<string, string>;
+  return D.aceptados(db, q.modulo ? modulo(q.modulo) : undefined);
+});
+app.put('/api/traslados/aceptado', async req => {
+  const b = req.body as { modulo: string; codigo: string; de: number; a: number; cantidad: number | null; modelo?: string; motivo?: string };
+  const m = modulo(b.modulo), de = Number(b.de), a = Number(b.a);
+  if (!Number.isInteger(de) || !Number.isInteger(a) || de === a || !b.codigo || String(b.codigo).length > 40) throw Object.assign(new Error('Datos inválidos'), { statusCode: 400 });
+  const cantidad = b.cantidad == null ? null : Math.min(999, Math.max(0, Math.round(Number(b.cantidad) || 0)));
+  const r = await D.guardarAceptado(db, { modulo: m, codigo: String(b.codigo), de, a, cantidad, modelo: b.modelo ? String(b.modelo).slice(0, 200) : null, motivo: b.motivo ? String(b.motivo).slice(0, 300) : null });
+  await D.registrar(db, 'traslado_aceptado', m, { codigo: String(b.codigo), de, a, cantidad }, req.usuario?.usuario);
+  return r;
+});
+app.put('/api/traslados/aceptados', async req => {
+  const b = req.body as { modulo: string; items: { codigo: string; de: number; a: number; cantidad: number; modelo?: string; motivo?: string }[] };
+  const m = modulo(b.modulo);
+  if (!Array.isArray(b.items) || b.items.length > 3000) throw Object.assign(new Error('Datos inválidos'), { statusCode: 400 });
+  const items = b.items.map(x => ({ codigo: String(x.codigo ?? ''), de: Number(x.de), a: Number(x.a), cantidad: Math.min(999, Math.max(0, Math.round(Number(x.cantidad) || 0))),
+    modelo: x.modelo ? String(x.modelo).slice(0, 200) : null, motivo: x.motivo ? String(x.motivo).slice(0, 300) : null }))
+    .filter(x => x.codigo && x.codigo.length <= 40 && Number.isInteger(x.de) && Number.isInteger(x.a) && x.de !== x.a && x.cantidad > 0);
+  const r = await D.aceptarVarios(db, m, items);
+  await D.registrar(db, 'traslados_aceptados', m, { n: items.length, unidades: items.reduce((s, x) => s + x.cantidad, 0) }, req.usuario?.usuario);
+  return r;
 });
 app.put('/api/traslados/cantidad', async req => {
   const b = req.body as { modulo: string; cargaId: number; codigo: string; de: number; a: number; cantidad: number | null };
@@ -454,14 +510,14 @@ app.get('/api/precios/buscar', async req => { const q = req.query as Record<stri
 const verQr = (req: { usuario?: { rol: string } }) => !req.usuario || req.usuario.rol === 'comprador';   // el QR vincula un teléfono: solo quien puede cambiar datos
 app.get('/api/whatsapp', async req => ({ ...WA.estado(verQr(req)), numeros: await WA.numeros(db) }));
 app.post('/api/whatsapp/conectar', async req => {
-  const r = await WA.conectar(m => app.log.info(m));
+  const r = await WA.conectar(db, m => app.log.info(m));
   await D.registrar(db, 'whatsapp_conectar', '', {}, req.usuario?.usuario);
-  return r;
+  return { ...r, numeros: await WA.numeros(db) };
 });
 app.post('/api/whatsapp/desconectar', async req => {
   const r = await WA.desconectar();
   await D.registrar(db, 'whatsapp_desconectar', '', {}, req.usuario?.usuario);
-  return r;
+  return { ...r, numeros: await WA.numeros(db) };
 });
 app.post('/api/whatsapp/numeros', async req => {
   const r = await WA.agregarNumero(db, (req.body ?? {}) as Parameters<typeof WA.agregarNumero>[1]);
@@ -544,7 +600,7 @@ app.put('/api/precios/items/:id', async req => {
 app.post('/api/pedidos/:id/enviado', async req => {
   const m = modulo((req.query as Record<string, string>).modulo);
   const precios = (req.body as { precios?: D.PreciosEnvio } | undefined)?.precios;
-  await D.marcarEnviado(db, m, Number((req.params as { id: string }).id), cobDe((req.query as Record<string, string>).cob), precios && typeof precios === 'object' ? precios : {});
+  await D.marcarEnviado(db, m, idDe(req), cobDe((req.query as Record<string, string>).cob), precios && typeof precios === 'object' ? precios : {});
   return D.pedidoActual(db, m);
 });
 
@@ -564,7 +620,7 @@ vaciar(); setInterval(vaciar, 24 * 60 * 60 * 1000);
 FT.dejarSoloLaNueva(db).catch(e => app.log.error(e));
 if (process.env.ENTRADA !== 'no') E.iniciarVigilancia(db, m => app.log.info(m));
 B.iniciarBot(m => app.log.info(m)).catch(e => app.log.error(e));
-if (process.env.WHATSAPP !== 'no') WA.arrancarSiHaySesion(m => app.log.info(m));   // si quedó vinculado, se reconecta solo
+if (process.env.WHATSAPP !== 'no') WA.arrancarSiHaySesion(db, m => app.log.info(m));   // si quedó vinculado, se reconecta solo
 // precios de suplidores: cada 3 horas se leen los enlaces que no se leen hace más de 20 horas (una vez al día)
 if (process.env.PRECIOS_AUTO !== 'no') {
   const leer = () => P.actualizarVencidas(db, m => app.log.info(m)).catch(e => app.log.error(e));

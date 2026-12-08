@@ -237,6 +237,8 @@ function describir(ev: EventoRegistro, D: DatosRegistro, cob: number): Linea {
     case 'datos_borrados': return base('Borraste datos', (d.partes ?? []).join(', '));
     case 'distribuciones_leidas': return base('La app leyó tus distribuciones de Excel', `${pl(d.distribuciones ?? 0, 'distribución', 'distribuciones')}${d.desde ? ` · ${diaCorto(d.desde)} – ${diaCorto(d.hasta)}` : ''}${d.desconocidas?.length ? ` · no reconoció: ${d.desconocidas.join(', ')}` : ''}`);
     case 'ventas_mes_leidas': return base('Subiste el análisis de ventas (temporada)', d.archivo ?? '');
+    case 'traslados_aceptados': return base(`Aceptaste todos (${d.n} traslados)`, `${d.unidades} equipos`);
+    case 'traslado_aceptado': return base(d.cantidad ? `Aceptaste un traslado (${d.cantidad})` : 'Quitaste un traslado aceptado', `${D.tiendas[d.de] ?? ''} → ${D.tiendas[d.a] ?? ''}`);
     case 'reparto_config': return base('Cambiaste el reparto aprendido', [d.sesgo === false && 'sin dar más o menos por tienda', d.muestras === false && 'sin muestras', d.temporada === false && 'sin temporada'].filter(Boolean).join(' · ') || 'todo encendido');
     case 'reparto_olvidado': return base('La app olvidó parte del reparto aprendido', { excel: 'tus distribuciones de Excel', app: 'lo aprendido de los pedidos', ventas: 'las ventas por mes' }[d.que as string] ?? '');
     default:

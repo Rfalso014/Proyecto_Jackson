@@ -54,7 +54,7 @@ Para los suplidores que mandan su lista en una foto (WhatsApp o correo). Es el p
 - **Revisar de nuevo** (barra de suplidores): vuelve a leer ahora las páginas de los suplidores por enlace y dice cuántos precios subieron, bajaron o son nuevos. No borra nada.
 - **Nueva comparativa** (barra de suplidores): los suplidores se quedan, pero se borran sus precios guardados y se vuelven a leer los enlaces ahora; con la casilla «Quitar también las listas por foto», hay que volver a subir las fotos. Lo confirmado en «Por revisar» se recuerda y el historial de cambios de precio no se pierde.
 - **Papelera:** «Quitar» un suplidor lo guarda entero (listas, fotos, precios e historial) en la papelera de la barra de suplidores durante 30 días; «Restaurar» lo devuelve tal cual. Pasados los 30 días se borra solo. Queda anotado en el Registro.
-- **Cambios de precio** (en Precios): cada vez que un suplidor o tu lista del ERP trae un precio nuevo o distinto queda anotado en `precio_registro`, que no se borra aunque cambie la lista o se use «Quitar todo». Dice qué bajó (▼, verde), qué subió (▲, rojo), cuánto y en qué %, por 7, 30, 90 días o un año; al abrir uno se ve la historia de ese equipo en cada suplidor y quién lo tiene más barato hoy. En la tabla, debajo de cada precio sale cuánto cambió desde la vez anterior.
+- **Cambios de precio** (en Precios): cada vez que un suplidor o tu lista del ERP trae un precio nuevo o distinto queda anotado en `precio_registro`, que no se borra aunque cambie la lista o se use «Quitar todo». Se ve en la barra «Cambios de precio» de la tabla de la comparativa (ver abajo); al abrir un equipo se ve su historia en cada suplidor y quién lo tiene más barato hoy. Sin comparar, debajo de cada precio sale cuánto cambió desde la vez anterior.
 - **Buscar modelo:** busca en todas las listas (fotos y enlaces), de la más nueva a la más vieja, con tu precio del ERP al lado.
 - En Claro no aplica: ahí solo se compra a Claro.
 - Formatos que lee: `$5,200`, `5,200`, `$ 2,400.00`, `RD$ 16,500.00` (con o sin centavos, el «$» pegado o aparte), en una o varias columnas. Las filas con «TS», «-» o sin precio quedan como «consultar»; un bloque sin precios al final («EQUIPOS EN CAMINO») no se toma.
@@ -63,12 +63,20 @@ Para los suplidores que mandan su lista en una foto (WhatsApp o correo). Es el p
 
 Necesita el mismo Python del bot con `pillow` (ya está en `bot\requirements.txt`).
 
+### La página «Precios»
+Arriba, una línea dice cómo está todo (lista del ERP, suplidores, WhatsApp) y hay dos botones: **Buscar modelo** y **Agregar precios** (leer una foto, buscar imágenes en WhatsApp, agregar un suplidor con página web o actualizar la lista del ERP). Debajo, tres pestañas:
+- **Comparativa:** tarjetas por suplidor (clic = ver solo ese) y la tabla. Su barra **Cambios de precio** pone debajo de cada precio cuánto costaba antes (su precio anterior, hace 7/30/90 días, 1 año o en una fecha) y cuánto subió o bajó; con los botones ▼ Bajaron, ▲ Subieron y Nuevos (con cuántos hay de cada uno) se ve solo eso.
+- **Por hacer:** lo que espera por ti, con un número en la pestaña: fotos nuevas de WhatsApp, productos por revisar y listas viejas.
+- **Suplidores y listas:** la lista del ERP, WhatsApp, los suplidores (leer, ver lista, lista nueva; pausar y quitar en «⋯»), lo que la app recuerda, la papelera y «Empezar una comparativa nueva».
+
+Mientras algo tarda (subir la lista del ERP, conectar WhatsApp, buscar imágenes, desconectar) sale una pantalla de carga que dice en qué paso va.
+
 ### Fotos desde WhatsApp Web (página «Precios»)
 En vez de pegar la foto a mano, la app la trae del WhatsApp donde llegan las listas de los suplidores.
-1. **Conectar con WhatsApp Web** (al lado de «Leer foto de una lista»): sale un código QR. En el teléfono que recibe las listas: WhatsApp → ⋮ → Dispositivos vinculados → Vincular un dispositivo, y se escanea. Se hace una sola vez: la sesión queda en `data\whatsapp` y, si la PC se reinicia, la app entra sola.
-2. **Números → Agregar número:** el número de cada suplidor (con 809, 829 u 849), quién es (vendedor, oficina…) y a qué suplidor por foto pertenece (o «Nuevo suplidor por foto…»). Un suplidor puede tener varios números. Solo se buscan fotos de estos números.
-3. **Buscar imágenes:** revisa los chats de esos números y trae las fotos que llegaron en los últimos 3, 7, 15 o 30 días y todavía no se trajeron. La misma foto reenviada por dos números se trae una vez.
-4. Cada foto tiene **Leer y revisar** (la pantalla de revisión de siempre, con el suplidor ya puesto por el número) o **No es lista** (no vuelve a salir). Al guardar la lista, la foto queda «leída» y su copia temporal se borra.
+1. **Conectar con WhatsApp Web** (pestaña «Suplidores y listas», o «Agregar precios» → «Buscar imágenes en WhatsApp»): sale un código QR. En el teléfono que recibe las listas: WhatsApp → ⋮ → Dispositivos vinculados → Vincular un dispositivo, y se escanea. Se hace una sola vez: la sesión queda en `data\whatsapp` y, si la PC se reinicia, la app entra sola.
+2. **Números → Agregar número** (en la tarjeta de WhatsApp): el número de cada suplidor (con 809, 829 u 849), quién es (vendedor, oficina…) y a qué suplidor por foto pertenece (o «Nuevo suplidor por foto…»). Un suplidor puede tener varios números. Solo se buscan fotos de estos números.
+3. Mientras está conectado, **cada foto que llega de esos números se guarda sola** (sin palabra clave ni texto). **Buscar imágenes** (pestaña «Por hacer») revisa además los chats de los últimos 3, 7, 15 o 30 días. Si llega una imagen repetida, la app avisa: si ya estaba pendiente no se pone dos veces; si ya se leyó, sale otra vez marcada «es la misma imagen que leíste…».
+4. Cada foto (en «Por hacer») tiene **Leer y revisar** (la pantalla de revisión de siempre, con el suplidor ya puesto por el número) o **No es lista** (no vuelve a salir). Al guardar la lista, la foto queda «leída» y su copia temporal se borra. Con varias fotos nuevas, **Leer todas** las abre una tras otra (de la más vieja a la más nueva): al guardar una se abre la siguiente; «Saltar esta» pasa a la otra y «Terminar» deja el resto para después.
 
 - WhatsApp Web corre dentro de la app, en la PC servidor, con el Chrome o Edge que ya tiene (sin ventana). Es una sola conexión para toda la app. **Solo lee** los chats de los números agregados: nunca envía mensajes.
 - **Desconectar** desvincula la PC del teléfono y borra la sesión guardada.
@@ -112,6 +120,12 @@ Qué cambia con eso (cada cosa se apaga con su interruptor, por módulo):
 - **Dar más o menos según la tienda:** lo que cada tienda necesita se multiplica por cómo le sueles dar frente a su parte de las ventas (entre ×0.6 y ×1.8; con pocos datos queda cerca de ×1; lo de hace 6 meses pesa la mitad).
 - **Muestras de 1:** si sobra lo comprado, 1 unidad a las tiendas que no lo tienen ni lo vendieron y donde sueles sembrar (15 de cada 100 veces o más). Las tiendas que venden mucho esa marca (×1.3 o más) entran aunque siembres menos ahí, y van primero. Lo demás, al almacén.
 - **Temporada:** el sugerido de compra y el reparto se multiplican por cuánto más (o menos) se vende en los próximos días que en el período del reporte (entre ×0.7 y ×1.6). Los traslados no cambian.
+
+Si escribes a mano en «Enviar» y después cambias «Comprar» (en la tabla o en el modelo), la cantidad nueva se reparte solo entre las tiendas que marcaste, en la misma proporción; «Volver al reparto sugerido» lo deshace. La ventana «Pedido y reparto» dice cuántas van a cada tienda (el número primero) y avisa si falta o sobra algo por repartir; con «Por tienda» se ve lo que hay que llevar a cada una, y en «Traslados» lo que se mueve entre tiendas (de dónde sale, a dónde llega, cuántas y cuánto camino), de los modelos del pedido y de los que les cambiaste un traslado. En «Repartir por tiendas», cada tienda dice también si le llegan o le salen unidades por traslado. En «Sugerencias de traslado», cada traslado dice cuántas tiene hoy la tienda que da y la que recibe, con cuántas queda cada una (contando todos los traslados de ese color) y para cuántos días le alcanza; debajo, «Cómo quedan las tiendas» muestra todas las tiendas con lo que tienen, lo que sale, lo que llega y lo que les queda.
+
+**Traslados › Ruta:** se actualiza sola con lo que haces en la app. Junta los traslados de «Qué mover» (con sus filtros), los de los modelos que estás comprando, los que cambiaste en «Sugerencias de traslado» y, si está marcado «Llevar también lo que compras», las entregas del pedido (del almacén a cada tienda según el reparto; lo del almacén a Santo Domingo va en «Entre zonas»). Con «Solo mis dispositivos» no entra la lista general de «Qué mover»: solo los modelos que compras o cuyos traslados cambiaste a mano. Dice en qué orden pasar por las tiendas para recoger y dejar con el menor tiempo manejando, usando las distancias por carretera entre tiendas. Nunca deja algo antes de recogerlo; si en una tienda se deja y se recoge, va en la misma parada. Santo Domingo y el Norte van en rutas separadas (los traslados de una zona a otra van en «Entre zonas»). Se elige de dónde sale (en el Norte, el almacén), la hora de salida, los minutos en cada tienda y si vuelve al inicio; la hoja de ruta da la hora de llegada a cada tienda y cuántos equipos van en el carro. Se puede quitar un traslado, agregar una «parada extra» y, en «Ya que pasas por ahí», sumar traslados sugeridos que quedan de camino. El mapa se queda a la vista al bajar por la hoja: con ‹ › (o tocando una parada o un marcador) se sigue la ruta parada por parada; se resalta el tramo que llega a esa parada, con flechas del sentido y el nombre de las dos tiendas. Sale para imprimir, en Excel o en Google Maps (le pasa a Google las ubicaciones de las tiendas). Hasta 16 puntos para recoger o dejar prueba todos los órdenes; con más, busca uno muy bueno. Los tiempos son sin tráfico.
+
+**Conexión con Luis** (si está configurada): en Traslados aparece **«Enviar a Luis»**, que le manda a la web de Luis los traslados de tu Ruta (todas las zonas, con las cantidades que elegiste y sin lo que quitaste con la casilla; las entregas del pedido no van). Cada envío reemplaza el anterior, y en la web de Luis lo tuyo pesa más que su Redistribución. La pestaña **«Traslados de Luis»** muestra lo que tiene Luis (tus sugerencias, su Redistribución y los traslados por IMEI). Ahí se ponen, cambian y cancelan tus traslados por IMEI, se marca **«Hecho»** cualquier traslado (y se deshace) y se ven los equipos por vencer que están en tienda (solo para ver; «Mover» pone un traslado). Lo que ya está hecho en la web de Luis (lo marcó Luis, Carlos o tú) sale tachado con ✔ en Qué mover y en «Ya hechos» de la Ruta: no cuenta como pendiente, no entra en el recorrido y no se vuelve a enviar. Los avisos de Luis (sus traslados, lo que se marca hecho y los choques) llegan cada 45 s. En **Ajustes › Conexión con Luis** se ve el estado y se prueba la conexión. La dirección va en `app\.env` (`LUIS_API_URL=http://127.0.0.1:8002/api/v1` si la web de Luis corre en esta PC). En local no hay llave: el Asistente entra como «jackson». Cuando la API salga a internet se usará `LUIS_API_LLAVE`, también solo en `app\.env` (el navegador nunca la ve). Si Luis no responde, el Asistente sigue igual. Guía de la API: `docs/api-luis.md`. Cómo funcionan Traslados y Ruta: `docs/traslados-y-ruta.md`.
 
 En el detalle del modelo, cada tienda del reparto sugerido dice por qué recibe lo que recibe. «Olvidar» borra solo esa fuente; «Borrar datos» → «Reparto aprendido» la borra toda.
 
@@ -157,27 +171,26 @@ La contraseña se escribe en la consola y no se muestra. Mínimo 10 caracteres, 
 - Recomendado: copiar de vez en cuando la carpeta `respaldos` a otro disco o a la nube de la empresa.
 
 ## Instalador y actualizaciones (InstalarAsistente.exe)
-Para instalar la app en la PC que hará de servidor, sin Node ni git. Hace falta internet y un **token de GitHub** con acceso de lectura a este repositorio (es privado).
+Para instalar la app en la PC que hará de servidor, sin Node ni git. **No pide clave ni token**: el programa viene dentro de `InstalarAsistente.exe` (por eso, quien tenga ese archivo puede instalarlo; compártelo solo con quien deba). Hace falta internet para bajar Node.js, las librerías y PostgreSQL.
 
-**Sacar el token** (una vez): en GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token. En «Repository access» elige solo `Proyecto_Jackson` y en «Permissions» pon **Contents: Read-only**. Copia el token (empieza por «github_pat…»); GitHub no lo vuelve a mostrar. Trátalo como una contraseña.
-
-1. Copia `instalador\salida\InstalarAsistente.exe` a esa PC. El instalador es pequeño: el programa lo baja de la rama `update` al instalar, así siempre instala la última versión.
-2. Ábrelo. Elige la carpeta (por defecto `C:\Baldera\AsistenteCompras`) y pega el token en «Token de GitHub» (o elige con «Archivo…» un .txt que lo tenga). Al salir del campo dice si el token tiene acceso.
-   - Si esa PC ya tiene el token guardado (o inició sesión en GitHub con git), puedes dejarlo vacío.
+1. Copia `instalador\salida\InstalarAsistente.exe` a esa PC.
+2. Ábrelo y elige la carpeta (por defecto `C:\Baldera\AsistenteCompras`).
    - «Traer datos de»: opcional. Es la carpeta de la versión anterior (o su `data\pglite`), para no empezar de cero. Esa app debe estar apagada.
    - PostgreSQL: si ya está instalado, te pide la contraseña de `postgres` (no se guarda). Si no está, lo instala. Crea la base `asistente_compras` y pasa los datos.
    - Abre el puerto en el firewall (solo redes privadas o de dominio; Windows pide permiso de administrador).
-3. Al terminar abre la página y deja el **Panel del Asistente** en el escritorio. El panel arranca la app solo al iniciar sesión en Windows. El token queda guardado en el Administrador de credenciales de Windows para «Actualizar».
+3. Al terminar abre la página y deja el **Panel del Asistente** en el escritorio. El panel arranca la app solo al iniciar sesión en Windows.
+
+**Puerto:** usa el 5180. Si otro programa lo tiene ocupado, el instalador y el panel pasan solos al siguiente libre (5181, 5182…), lo guardan en `panel.ini` y, si las otras PC ya entraban, abren también ese puerto en el firewall. El panel muestra abajo la dirección correcta para las otras PC.
 
 **Panel:** Iniciar, Abrir la página, Reiniciar, Apagar, Respaldar ahora y Actualizar. Abajo muestra la dirección para las otras PC de la red.
 
-**Actualizar:** el panel baja `paquete/asistente.pkg` de la rama `update` con el token guardado (si no hay, lo pide). Antes de cambiar nada hace un respaldo de la base. Si la versión nueva no arranca, vuelve sola a la anterior. Nunca toca `data`, `respaldos`, `logs` ni `.env`.
+**Actualizar:** abre el `InstalarAsistente.exe` nuevo (actualiza sin tocar los datos), o pulsa «Actualizar» en el panel y elige ese .exe. Si la PC tiene acceso a GitHub (un token guardado o git con sesión iniciada), «Actualizar» lo baja solo de la rama `update`. Antes de cambiar nada hace un respaldo de la base. Si la versión nueva no arranca, vuelve sola a la anterior. Nunca toca `data`, `respaldos`, `logs` ni `.env`.
 
 **Publicar una versión nueva** (en esta PC, rama `update`, con todo guardado en git):
 ```powershell
 npm run publicar
 ```
-Compila la web y el panel, arma el paquete (.zip), rehace `instalador\salida\InstalarAsistente.exe` y sube el paquete a `origin/update`. Con `npm run publicar -- --sin-subir` solo arma el instalador para probar. `main` queda como la versión estable: cuando lo de `update` funcione bien, se une a `main`.
+Compila la web y el panel, arma el paquete (.zip), rehace `instalador\salida\InstalarAsistente.exe` (con el paquete dentro) y sube el paquete a `origin/update`. Con `npm run publicar -- --sin-subir` solo arma el instalador para probar. `main` queda como la versión estable: cuando lo de `update` funcione bien, se une a `main`.
 
 ## Pasar a PostgreSQL (dejar la base de prueba)
 Hasta ahora, sin `.env`, la app guarda todo en la base de prueba `data\pglite`. Para pasarlo a PostgreSQL 18 de esta PC sin perder nada:

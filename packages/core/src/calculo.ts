@@ -134,6 +134,8 @@ export function conCantidadesTraslado(ctx: Contexto, lista: CantidadTraslado[] |
   return { ...ctx, cantTraslado: new Map((lista ?? []).map(c => [claveTraslado(c.codigo, c.de, c.a), c.cantidad])) };
 }
 
+/** Motivo de los parados que el usuario decidió mover a mano. */
+export const MOTIVO_ELEGIDO = 'parado (elegido)';
 /** Clave de un parado (código + id de tienda) para recordar qué se decidió hacer con él. */
 export const claveParado = (codigo: string, tiendaId: number) => `${codigo}|${tiendaId}`;
 export function conDecisionesParado(ctx: Contexto, lista: DecisionParado[] | undefined): Contexto {
@@ -191,7 +193,7 @@ export function trasladosModelo(ctx: Contexto, g: Modelo): Traslado[] {
       if (dec?.accion !== 'mover' || dec.destino == null) return;
       const a = ctx.tiendas.findIndex(z => z.id === dec.destino); if (a < 0 || a === i) return;
       const resto = e - moves.filter(m => m.codigo === x.codigo && m.de === i).reduce((s2, m) => s2 + m.sugerido, 0);
-      if (resto > 0) empuja(i, a, resto, 'parado (elegido)', estadoTienda(ctx.tiendas[a], Math.max(0, x.s[a]?.[0] ?? 0), x.s[a]?.[1] ?? 0));
+      if (resto > 0) empuja(i, a, resto, MOTIVO_ELEGIDO, estadoTienda(ctx.tiendas[a], Math.max(0, x.s[a]?.[0] ?? 0), x.s[a]?.[1] ?? 0));
     });
   }
   return moves;
@@ -205,7 +207,7 @@ export function paradosSinDestino(ctx: Contexto, g: Modelo, moves: Traslado[] = 
   for (const x of g.variantes) x.s.forEach(([v0, e], i) => {
     const t = ctx.tiendas[i]; if (!t || t.especial || t.zona === 'Almacén' || v0 > 0 || e <= 0) return;
     const decision = ctx.decisionesParado?.get(claveParado(x.codigo, t.id)) ?? null;
-    const resto = e - moves.filter(m => m.codigo === x.codigo && m.de === i && m.motivo !== 'parado (elegido)').reduce((a, m) => a + m.sugerido, 0);
+    const resto = e - moves.filter(m => m.codigo === x.codigo && m.de === i && m.motivo !== MOTIVO_ELEGIDO).reduce((a, m) => a + m.sugerido, 0);
     if (resto <= 0 && !decision) return;
     const mejor = x.s.map(([v], j) => ({ j, v })).filter(o => o.j !== i && o.v > 0 && ctx.tiendas[o.j]?.activa && !ctx.tiendas[o.j].especial && ctx.tiendas[o.j].zona !== 'Almacén' && ctx.tiendas[o.j].lat != null)
       .sort((a, b) => b.v - a.v)[0]?.j ?? null;
@@ -227,11 +229,14 @@ export function necesitaTraslado(ctx: Contexto, g: Modelo, lineas: Record<string
   return false;
 }
 
-/** Todos los traslados sugeridos, opcionalmente solo de lo que no se va a comprar y hasta cierto tiempo de viaje. */
+/** Todos los traslados sugeridos, opcionalmente solo de lo que no se va a comprar y hasta cierto tiempo de viaje.
+ *  Los parados que el usuario decidió mover a mano salen siempre: los filtros no esconden una decisión suya. */
 export function todosLosTraslados(ctx: Contexto, modelos: Modelo[], lineas: Record<string, { cantidad: number; disponible?: number | null }>, soloSinCompra: boolean, maxMin = Infinity) {
   return modelos
-    .filter(g => !soloSinCompra || necesitaTraslado(ctx, g, lineas))
-    .map(g => ({ g, moves: trasladosModelo(ctx, g).filter(m => m.q > 0 && m.min <= maxMin) }))
+    .map(g => {
+      const pasa = !soloSinCompra || necesitaTraslado(ctx, g, lineas);
+      return { g, moves: trasladosModelo(ctx, g).filter(m => m.q > 0 && (m.motivo === MOTIVO_ELEGIDO || (pasa && m.min <= maxMin))) };
+    })
     .filter(x => x.moves.length);
 }
 
@@ -313,5 +318,5 @@ export function crearFnRuta(tiendas: Tienda[], rutas: RutaGuardada[]) {
 }
 
 export const fmt = (n: number) => Math.round(n).toLocaleString('es-DO');
-export const fmtMin = (m: number) => m < 1 ? '< 1 min' : m < 60 ? Math.round(m) + ' min' : Math.floor(m / 60) + ' h ' + String(Math.round(m % 60)).padStart(2, '0') + ' min';
+export const fmtMin = (m: number) => { if (m < 1) return '< 1 min'; const r = Math.round(m); return r < 60 ? r + ' min' : Math.floor(r / 60) + ' h ' + String(r % 60).padStart(2, '0') + ' min'; };
 export const fmtKm = (k: number) => k < 1 ? '< 1 km' : (k < 10 ? k.toFixed(1) : String(Math.round(k))) + ' km';

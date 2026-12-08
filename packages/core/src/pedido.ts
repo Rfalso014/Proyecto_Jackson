@@ -43,7 +43,7 @@ export function libroPedido(an: Analisis, ctx: Contexto, p: Pedido, fecha = new 
     ...L.flatMap(l => l.reparto.map(r => [l.codigo, l.modelo, l.color, r.erp, r.q])),
   ]), 'Reparto a tiendas');
   const tr: (string | number)[][] = [];
-  for (const g of an.modelos) for (const m of trasladosModelo(ctx, g)) tr.push([titulo(g.nombre), m.color, an.tiendas[m.de].erp, an.tiendas[m.a].erp, m.q, Math.round(m.min), +m.km.toFixed(1), m.motivo]);
+  for (const g of an.modelos) for (const m of trasladosModelo(ctx, g)) if (m.q > 0) tr.push([titulo(g.nombre), m.color, an.tiendas[m.de].erp, an.tiendas[m.a].erp, m.q, Math.round(m.min), +m.km.toFixed(1), m.motivo]);
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Modelo', 'Color', 'Desde', 'Hacia', 'Unidades', 'Minutos', 'Km', 'Motivo'], ...tr]), 'Traslados');
   return XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as Uint8Array;
 }
@@ -83,5 +83,14 @@ export function libroTraslados(an: Analisis, grupos: Movs, fecha = new Date()): 
   grupos.flatMap(x => x.moves.map(m => ({ x, m }))).sort((a, b) => an.tiendas[a.m.de].erp.localeCompare(an.tiendas[b.m.de].erp))
     .forEach(({ x, m }) => porOrigen.push([an.tiendas[m.de].erp, an.tiendas[m.a].erp, titulo(x.g.nombre), m.color, m.q]));
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(porOrigen), 'Por tienda que envía');
+  return XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as Uint8Array;
+}
+
+/** Hoja de ruta de traslados en Excel: las filas ya vienen armadas desde la pantalla (parada, tienda, hora, qué recoger y dejar). */
+export function libroRuta(titulo: string, encabezado: string[], filas: (string | number)[][]): Uint8Array {
+  const wb = XLSX.utils.book_new();
+  const hoja = XLSX.utils.aoa_to_sheet([[titulo], [], encabezado, ...filas]);
+  hoja['!cols'] = encabezado.map((h, i) => ({ wch: Math.min(48, Math.max(h.length, ...filas.map(f => String(f[i] ?? '').length)) + 2) }));
+  XLSX.utils.book_append_sheet(wb, hoja, 'Ruta');
   return XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as Uint8Array;
 }

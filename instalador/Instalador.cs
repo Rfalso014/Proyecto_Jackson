@@ -1,5 +1,5 @@
 // InstalarAsistente.exe: deja todo listo en una PC y crea el acceso directo al panel.
-// Baja el programa de la rama `update` del repositorio privado de GitHub: hace falta un token con acceso. Basado en el instalador de Luis.
+// Trae el programa dentro (no pide clave ni token). Si el puerto 5180 está ocupado, usa otro libre. Basado en el instalador de Luis.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -20,7 +20,7 @@ namespace Asistente
 {
     class Opciones
     {
-        public string Raiz; public string Token; public string PaqueteLocal; public int Puerto = Ajustes.PuertoPorDefecto;
+        public string Raiz; public string PaqueteLocal; public int? Puerto;
         public bool Postgres = true; public bool Arranque = true; public bool Firewall = true; public bool Bot;
         public bool SinAccesos; public string DatosDe;
         public Func<string, string, string> PedirOculto;
@@ -32,28 +32,28 @@ namespace Asistente
         const string UrlPython = "https://www.python.org/ftp/python/" + VersionPython + "/python-" + VersionPython + "-amd64.exe";
         const string UrlPostgres = "https://get.enterprisedb.com/postgresql/postgresql-18.6-1-windows-x64.exe";
         static string UrlNode { get { return "https://nodejs.org/dist/v" + Ajustes.VersionNode + "/node-v" + Ajustes.VersionNode + "-win-x64.zip"; } }
-        public const string ReglaFirewall = "Asistente de Compras (puerto {0})";
         public static readonly List<string> Avisos = new List<string>();
 
         public static void Ejecutar(Opciones o, Action<string> log)
         {
             Avisos.Clear();
             byte[] zip;
-            if (o.PaqueteLocal != null) { log("Usando el paquete " + o.PaqueteLocal + "…"); zip = File.ReadAllBytes(o.PaqueteLocal); }
+            if (o.PaqueteLocal != null) { log("Usando el paquete " + o.PaqueteLocal + "…"); zip = Paquete.DeArchivo(o.PaqueteLocal); }
             else
             {
-                log("Descargando el programa de GitHub (rama " + Ajustes.Rama + ")…");
-                if (string.IsNullOrWhiteSpace(o.Token)) zip = GitHub.BajarPaquete(null);   // token ya guardado en esta PC o el inicio de sesión de Git
-                else { o.Token = GitHub.LimpiarToken(o.Token); zip = GitHub.BajarConToken(o.Token); }
+                zip = Paquete.Incluido();
+                if (zip == null) throw new IOException("Este instalador se compiló sin el programa dentro. Vuelve a armarlo con «npm run publicar».");
             }
             Paquete.Comprobar(zip);
             var m = Aplicacion.LeerManifiesto(zip);
             try { Directory.CreateDirectory(o.Raiz); }
             catch (Exception e) { throw new IOException("No se pudo crear la carpeta " + o.Raiz + " (" + e.Message + "). Elige otra con «Cambiar…»."); }
-            var sv = new Servidor(o.Raiz, o.Puerto);
-            File.WriteAllText(Path.Combine(o.Raiz, "panel.ini"), "puerto=" + o.Puerto + Environment.NewLine, Encoding.ASCII);
+            // el mismo puerto que ya tenía (si se reinstala); si lo tiene otro programa, el siguiente libre
+            var sv = new Servidor(o.Raiz, o.Puerto ?? Servidor.PuertoGuardado(o.Raiz));
 
             if (sv.Encendido()) { log("Apagando el programa que estaba encendido…"); sv.Apagar(); }
+            if (!sv.AsegurarPuerto(log)) log("El programa usará el puerto " + sv.Puerto + ".");
+            sv.GuardarPuerto();
             var nueva = !File.Exists(Path.Combine(o.Raiz, "version.json"));
             if (!nueva) { log("Ya estaba instalado: se actualiza sin tocar los datos. Haciendo un respaldo…"); try { sv.CopiaDeBase("reinstalacion", log); } catch (Exception e) { Avisar("No se pudo hacer el respaldo previo: " + e.Message, log); } }
             log("Copiando el programa (versión " + m.Version + ")…");
@@ -76,12 +76,11 @@ namespace Asistente
             else PrepararPostgres(o, sv, log);
 
             if (o.Bot) PrepararBot(o.Raiz, log);
-            if (!string.IsNullOrWhiteSpace(o.Token)) Credenciales.Guardar(Ajustes.CredToken, o.Token);   // para «Actualizar» en el panel
             if (!o.SinAccesos) { log("Creando el acceso directo «" + Ajustes.Nombre + "»…"); CrearAccesos(o.Raiz, o.Arranque); }
-            if (o.Firewall) AbrirPuerto(o.Puerto, log);
+            if (o.Firewall) Firewall.Abrir(sv.Puerto, log, t => Avisar(t, log));
 
             log("Encendiendo el programa…");
-            sv.Iniciar();
+            sv.Iniciar(log);
             if (!sv.EsperarArriba(180)) throw new IOException("El programa se instaló, pero no arrancó:\n" + sv.FinDelLog(15));
             log("Programa encendido en " + sv.Url + " (desde otras PC: " + sv.UrlRed() + ").");
         }
@@ -316,35 +315,19 @@ namespace Asistente
             if (arranque) Acceso(inicio, exe, raiz, "--iniciar", "Enciende el Asistente de Compras al iniciar sesión");
             else if (File.Exists(inicio)) File.Delete(inicio);
         }
-
-        /// <summary>Abre el puerto solo para la red de la oficina (privada o de dominio). Windows pide permiso una vez.</summary>
-        static void AbrirPuerto(int puerto, Action<string> log)
-        {
-            var regla = string.Format(ReglaFirewall, puerto);
-            if (Procesos.Salida("netsh", "advfirewall firewall show rule name=\"" + regla + "\"", null, 20000, null, null).Contains(regla)) { log("El puerto " + puerto + " ya estaba abierto para la red."); return; }
-            log("Abriendo el puerto " + puerto + " para las otras PC de la oficina. Windows pedirá permiso de administrador…");
-            try
-            {
-                var si = new ProcessStartInfo("netsh", "advfirewall firewall add rule name=\"" + regla + "\" dir=in action=allow protocol=TCP localport=" + puerto + " profile=private,domain") { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
-                using (var p = Process.Start(si)) { p.WaitForExit(120000); if (p.ExitCode != 0) throw new IOException("código " + p.ExitCode); }
-                log("Puerto " + puerto + " abierto (solo red privada o de dominio).");
-            }
-            catch (Exception e) { Avisar("No se abrió el puerto en el firewall (" + e.Message + "). En esta PC funciona igual; para entrar desde otras PC vuelve a ejecutar el instalador y acepta el permiso.", log); }
-        }
     }
 
     class VentanaInstalador : Form
     {
         readonly TextBox carpeta = new TextBox { Dock = DockStyle.Fill };
-        readonly TextBox token = new TextBox { Dock = DockStyle.Fill, AllowDrop = true, UseSystemPasswordChar = true };
         readonly TextBox datos = new TextBox { Dock = DockStyle.Fill };
         readonly CheckBox postgres = Casilla("Guardar los datos en PostgreSQL (recomendado). Si la PC no lo tiene, lo instala.", true);
         readonly CheckBox arranque = Casilla("Encender el programa solo al iniciar sesión en Windows", true);
-        readonly CheckBox firewall = Casilla("Permitir que las otras PC de la oficina entren (abre el puerto 5180)", true);
+        readonly CheckBox firewall = Casilla("Permitir que las otras PC de la oficina entren (abre el puerto del programa en el firewall)", true);
         readonly CheckBox bot = Casilla("Bot del ERP y lector de fotos de precios (instala Python, unos 100 MB más)", false);
         readonly TextBox registro = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.None, BackColor = Tema.Tarjeta, ForeColor = Tema.Apagado, Dock = DockStyle.Fill, Font = new Font("Segoe UI", 9f) };
         readonly Boton instalar = new Boton("Instalar", true);
-        readonly Button buscar = Chico("Archivo…"), elegir = Chico("Cambiar…"), elegirDatos = Chico("Elegir…");
+        readonly Button elegir = Chico("Cambiar…"), elegirDatos = Chico("Elegir…");
 
         static CheckBox Casilla(string t, bool v) { return new CheckBox { Text = t, Checked = v, Dock = DockStyle.Fill, ForeColor = Tema.Texto, AutoSize = false }; }
         static Button Chico(string t) { return new Button { Text = t, FlatStyle = FlatStyle.Flat, ForeColor = Tema.Texto, Dock = DockStyle.Fill }; }
@@ -356,54 +339,29 @@ namespace Asistente
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
             carpeta.Text = raizInicial;
 
-            var t = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 3, RowCount = 11 };
+            var t = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 3, RowCount = 10 };
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140)); t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
-            foreach (var h in new[] { 58, 34, 34, 34, 18, 26, 26, 26, 26, 54 }) t.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
+            foreach (var h in new[] { 58, 34, 34, 18, 26, 26, 26, 26, 54 }) t.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
             t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            var intro = new Label { Text = "Baja el programa de GitHub e instala todo lo que necesita (Node.js, sus librerías y PostgreSQL si hacen falta). Pide un token de GitHub con acceso de lectura al repositorio; si esta PC ya tiene uno guardado, puedes dejarlo vacío. Si ya estaba instalado, lo actualiza sin tocar los datos.", Dock = DockStyle.Fill, ForeColor = Tema.Apagado };
+            var intro = new Label { Text = "Instala el programa (viene dentro de este archivo) y todo lo que necesita: Node.js, sus librerías y PostgreSQL si hacen falta. No pide clave. Si ya estaba instalado, lo actualiza sin tocar los datos.", Dock = DockStyle.Fill, ForeColor = Tema.Apagado };
             t.Controls.Add(intro, 0, 0); t.SetColumnSpan(intro, 3);
             Fila(t, 1, "Carpeta", carpeta, elegir);
-            Fila(t, 2, "Token de GitHub", token, buscar);
-            Fila(t, 3, "Traer datos de", datos, elegirDatos);
+            Fila(t, 2, "Traer datos de", datos, elegirDatos);
             var ayuda = new Label { Text = "Opcional: la carpeta de la versión anterior (con data\\pglite), para no empezar de cero.", Dock = DockStyle.Fill, ForeColor = Tema.Apagado, Font = new Font("Segoe UI", 8.5f) };
-            t.Controls.Add(ayuda, 1, 4); t.SetColumnSpan(ayuda, 2);
-            var fila = 5;
+            t.Controls.Add(ayuda, 1, 3); t.SetColumnSpan(ayuda, 2);
+            var fila = 4;
             foreach (var c in new[] { postgres, arranque, firewall, bot }) { t.Controls.Add(c, 0, fila); t.SetColumnSpan(c, 3); fila++; }
-            t.Controls.Add(instalar, 0, 9); t.SetColumnSpan(instalar, 3);
+            t.Controls.Add(instalar, 0, 8); t.SetColumnSpan(instalar, 3);
             var marco = new Panel { Dock = DockStyle.Fill, BackColor = Tema.Tarjeta, Padding = new Padding(10, 8, 10, 8) };
             marco.Controls.Add(registro);
-            t.Controls.Add(marco, 0, 10); t.SetColumnSpan(marco, 3);
+            t.Controls.Add(marco, 0, 9); t.SetColumnSpan(marco, 3);
             Controls.Add(t); Controls.Add(new Encabezado());
 
             elegir.Click += (s, e) => { using (var d = new FolderBrowserDialog { SelectedPath = carpeta.Text }) if (d.ShowDialog(this) == DialogResult.OK) carpeta.Text = d.SelectedPath; };
             elegirDatos.Click += (s, e) => { using (var d = new FolderBrowserDialog { Description = "Carpeta de la versión de prueba (app) o su carpeta data" }) if (d.ShowDialog(this) == DialogResult.OK) datos.Text = d.SelectedPath; };
-            buscar.Click += (s, e) =>
-            {
-                using (var d = new OpenFileDialog { Title = "Archivo .txt con el token de GitHub", Filter = "Texto (*.txt)|*.txt|Todos|*.*" })
-                    if (d.ShowDialog(this) == DialogResult.OK) { token.Text = d.FileName; RevisarToken(); }
-            };
-            // El token se puede pegar, escribir la ruta del .txt, elegirlo con «Archivo…» o arrastrarlo al campo.
-            token.DragEnter += (s, e) => { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
-            token.DragDrop += (s, e) => { var f = e.Data.GetData(DataFormats.FileDrop) as string[]; if (f != null && f.Length > 0) { token.Text = f[0]; RevisarToken(); } };
-            token.Leave += (s, e) => RevisarToken();
             instalar.Click += (s, e) => Empezar();
-        }
-
-        string ultimaRevision;
-        /// <summary>Deja el token limpio en el campo y comprueba con GitHub (en segundo plano) si entra al repositorio.</summary>
-        void RevisarToken()
-        {
-            if (token.Text.Trim().Length == 0 || token.Text == ultimaRevision) return;
-            string t;
-            try { t = GitHub.LimpiarToken(token.Text); }
-            catch (Exception e) { ultimaRevision = token.Text; Log(e.Message); return; }
-            token.Text = t; ultimaRevision = t;
-            Log("Comprobando el token con GitHub…");
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                try { GitHub.ProbarToken(t); Log("Token correcto: tiene acceso al repositorio."); }
-                catch (Exception e) { Log(e.Message); }
-            });
+            var v = Paquete.Incluido();
+            Log(v == null ? "Este instalador no trae el programa dentro: ármalo con «npm run publicar»." : "Trae la versión " + Aplicacion.LeerManifiesto(v).Version + ".");
         }
 
         static void Fila(TableLayoutPanel t, int f, string etiqueta, Control campo, Control boton)
@@ -420,14 +378,14 @@ namespace Asistente
 
         void Habilitar(bool si)
         {
-            foreach (var c in new Control[] { instalar, carpeta, token, datos, elegir, buscar, elegirDatos, postgres, arranque, firewall, bot }) c.Enabled = si;
+            foreach (var c in new Control[] { instalar, carpeta, datos, elegir, elegirDatos, postgres, arranque, firewall, bot }) c.Enabled = si;
         }
 
         void Empezar()
         {
             var o = new Opciones
             {
-                Raiz = carpeta.Text.Trim(), Token = token.Text.Trim(), DatosDe = datos.Text.Trim(),
+                Raiz = carpeta.Text.Trim(), DatosDe = datos.Text.Trim(),
                 Postgres = postgres.Checked, Arranque = arranque.Checked, Firewall = firewall.Checked, Bot = bot.Checked,
             };
             o.PedirOculto = (titulo, texto) => (string)Invoke((Func<string>)(() => Dialogo.Pedir(this, titulo, texto, true)));
@@ -461,17 +419,16 @@ namespace Asistente
             var defecto = @"C:\Baldera\AsistenteCompras";
             if (a.Contains("--auto"))
             {
-                // Sin ventanas: para instalar en esta misma PC y para las pruebas. El token sale de un archivo, de Windows o de Git;
-                // --paquete usa un .zip local en vez de bajarlo.
+                // Sin ventanas: para instalar en esta misma PC y para las pruebas. Usa el programa que trae dentro;
+                // --paquete usa otro (.pkg o un InstalarAsistente.exe). --puerto fija el puerto (si está ocupado, usa el siguiente libre).
                 var salida = ProgramaPanel.Argumento(a, "--log");
                 Action<string> log = t => { if (salida != null) lock (a) File.AppendAllText(salida, DateTime.Now.ToString("HH:mm:ss") + "  " + t + Environment.NewLine, Encoding.UTF8); };
                 try
                 {
-                    var f = ProgramaPanel.Argumento(a, "--token-archivo");
                     var o = new Opciones
                     {
                         Raiz = Path.GetFullPath(ProgramaPanel.Argumento(a, "--carpeta") ?? defecto),
-                        Token = f != null ? File.ReadAllText(f).Trim() : null, PaqueteLocal = ProgramaPanel.Argumento(a, "--paquete"),
+                        PaqueteLocal = ProgramaPanel.Argumento(a, "--paquete"),
                         Postgres = !a.Contains("--sin-postgres"), SinAccesos = a.Contains("--sin-accesos"), Arranque = !a.Contains("--sin-arranque"),
                         Firewall = !a.Contains("--sin-firewall"), Bot = a.Contains("--con-bot"), DatosDe = ProgramaPanel.Argumento(a, "--datos-de"),
                     };

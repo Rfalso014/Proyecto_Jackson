@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   agrupar, combinar, conCantidadesTraslado, conDecisionesParado, conPerfil, conSustitutos, crearFnRuta, leerReporte, perteneceAModulo, repartoAuto,
-  type Analisis, type CantidadTraslado, type DecisionParado, type ParadoDesde, type Contexto, type LineaPedido, type Modulo, type Pedido, type Tienda, type Zona,
+  type Analisis, type CantidadTraslado, type DecisionParado, type ParadoDesde, type Contexto, type LineaPedido, type Modulo, type Pedido, type Tienda, type TrasladoAceptado, type Zona,
 } from '@baldera/core';
 import type { Db } from './db.ts';
 import * as H from './habitos.ts';
@@ -190,6 +190,41 @@ export async function guardarCantidadTraslado(db: Db, modulo: Modulo, cargaId: n
   return cantidadesTraslado(db, modulo, cargaId);
 }
 
+/* ---------------- traslados aceptados (lo único que va a Luis) ---------------- */
+export async function aceptados(db: Db, modulo?: Modulo): Promise<TrasladoAceptado[]> {
+  return db.q<TrasladoAceptado>(`select modulo, codigo, de_id as de, a_id as a, cantidad, modelo, motivo, actualizado from traslado_aceptados
+    ${modulo ? 'where modulo = $1' : ''} order by actualizado`, modulo ? [modulo] : []);
+}
+/** cantidad null o 0 = quitarlo de lo aceptado */
+/** Las tiendas de un traslado tienen que existir: si no, error 400 (antes salía «Error interno»). */
+async function exigirTiendas(q: Db['q'], ids: number[]) {
+  const unicos = [...new Set(ids)];
+  if (!unicos.length) return;
+  const hay = new Set((await q<{ id: number }>('select id from tiendas where id = any($1::int[])', [unicos])).map(r => r.id));
+  if (unicos.some(id => !hay.has(id))) throw Object.assign(new Error('Ese traslado tiene una tienda que no existe.'), { statusCode: 400 });
+}
+
+export async function guardarAceptado(db: Db, x: { modulo: Modulo; codigo: string; de: number; a: number; cantidad: number | null; modelo?: string | null; motivo?: string | null }) {
+  if (x.cantidad) await exigirTiendas(db.q, [x.de, x.a]);
+  if (!x.cantidad) await db.q('delete from traslado_aceptados where modulo = $1 and codigo = $2 and de_id = $3 and a_id = $4', [x.modulo, x.codigo, x.de, x.a]);
+  else await db.q(`insert into traslado_aceptados (modulo, codigo, de_id, a_id, cantidad, modelo, motivo) values ($1,$2,$3,$4,$5,$6,$7)
+    on conflict (modulo, codigo, de_id, a_id) do update set cantidad = excluded.cantidad, modelo = coalesce(excluded.modelo, traslado_aceptados.modelo),
+      motivo = coalesce(excluded.motivo, traslado_aceptados.motivo), actualizado = now()`, [x.modulo, x.codigo, x.de, x.a, x.cantidad, x.modelo ?? null, x.motivo ?? null]);
+  return aceptados(db);
+}
+
+/** «Aceptar todos»: acepta varios de una vez (los que ya estaban aceptados se quedan con su cantidad).
+    Todo o nada: si una tienda no existe no se guarda ninguno. */
+export async function aceptarVarios(db: Db, modulo: Modulo, xs: { codigo: string; de: number; a: number; cantidad: number; modelo?: string | null; motivo?: string | null }[]) {
+  const validos = xs.filter(x => x.cantidad > 0);
+  await db.tx(async q => {
+    await exigirTiendas(q, validos.flatMap(x => [x.de, x.a]));
+    for (const x of validos) await q(`insert into traslado_aceptados (modulo, codigo, de_id, a_id, cantidad, modelo, motivo) values ($1,$2,$3,$4,$5,$6,$7)
+      on conflict (modulo, codigo, de_id, a_id) do nothing`, [modulo, x.codigo, x.de, x.a, x.cantidad, x.modelo ?? null, x.motivo ?? null]);
+  });
+  return aceptados(db);
+}
+
 /* ---------------- pedidos ---------------- */
 export async function pedidoActual(db: Db, modulo: Modulo): Promise<Pedido> {
   let [p] = await db.q<{ id: number; estado: string }>(`select id, estado from pedidos where modulo = $1 and estado = 'borrador' order by creado desc limit 1`, [modulo]);
@@ -199,7 +234,7 @@ export async function pedidoActual(db: Db, modulo: Modulo): Promise<Pedido> {
 export async function leerPedido(db: Db, id: number, modulo: Modulo): Promise<Pedido> {
   const [p] = await db.q<{ id: number; estado: 'borrador' | 'enviado' }>('select id, estado from pedidos where id = $1 and modulo = $2', [id, modulo]);
   if (!p) throw Object.assign(new Error('Pedido no encontrado'), { statusCode: 404 });
-  const lineas = await db.q<LineaPedido>('select codigo, cantidad, origen, reparto, disponible from pedido_lineas where pedido_id = $1 order by codigo', [id]);
+  const lineas = await db.q<LineaPedido>('select codigo, cantidad, origen, reparto, disponible, tocadas from pedido_lineas where pedido_id = $1 order by codigo', [id]);
   const revisados = (await db.q<{ modelo_id: string }>('select modelo_id from pedido_revisados where pedido_id = $1', [id])).map(r => r.modelo_id);
   return { id: p.id, modulo, estado: p.estado, lineas, revisados };
 }
@@ -207,11 +242,28 @@ export async function guardarLineas(db: Db, modulo: Modulo, lineas: LineaPedido[
   const p = await pedidoActual(db, modulo);
   await db.tx(async q => {
     await q('delete from pedido_lineas where pedido_id = $1', [p.id]);
-    for (const l of lineas) if (l.cantidad > 0) await q('insert into pedido_lineas (pedido_id, codigo, cantidad, origen, reparto, disponible) values ($1,$2,$3,$4,$5,$6)',
-      [p.id, l.codigo, Math.round(l.cantidad), l.origen, l.reparto ? JSON.stringify(l.reparto) : null, l.disponible ?? null]);
+    for (const l of lineas) if (l.cantidad > 0) await q('insert into pedido_lineas (pedido_id, codigo, cantidad, origen, reparto, disponible, tocadas) values ($1,$2,$3,$4,$5,$6,$7)',
+      [p.id, l.codigo, Math.round(l.cantidad), l.origen, l.reparto ? JSON.stringify(l.reparto) : null, l.disponible ?? null, l.reparto && l.tocadas?.length ? JSON.stringify(l.tocadas) : null]);
     await q('update pedidos set actualizado = now() where id = $1', [p.id]);
   });
+  // el reparto aprendido se va llenando a medida que escribes en «Enviar» (no hace falta marcar el pedido como enviado)
+  try { await H.aprenderDePedido(db, modulo, p.id!, lineas, await datosParaAprender(db, modulo, lineas.filter(l => l.tocadas?.length).map(l => l.codigo))); }
+  catch (e) { console.error('No se pudo aprender del reparto:', (e as Error).message); }
   return leerPedido(db, p.id!, modulo);
+}
+
+/** Lo mínimo para aprender de un reparto: las tiendas y lo vendido/existencia de esos códigos en la carga en uso. */
+async function datosParaAprender(db: Db, modulo: Modulo, codigos: string[]) {
+  const T = await tiendas(db);
+  if (!codigos.length) return { tiendas: T, modelos: [] };
+  const [carga] = await db.q<{ id: number }>('select id from cargas where modulo = $1 and colocada order by creado desc limit 1', [modulo]);
+  if (!carga) return { tiendas: T, modelos: [] };
+  const filas = await db.q<{ codigo: string; tienda_id: number; v: string; e: string }>('select codigo, tienda_id, v, e from carga_filas where carga_id = $1 and codigo = any($2)', [carga.id, codigos]);
+  const nombres = new Map((await db.q<{ codigo: string; nombre: string }>('select codigo, nombre from articulos where modulo = $1 and codigo = any($2)', [modulo, codigos])).map(r => [r.codigo, r.nombre]));
+  const idx = new Map(T.map((t, i) => [t.id, i]));
+  const s = new Map<string, [number, number][]>();
+  for (const f of filas) { const a = s.get(f.codigo) ?? T.map(() => [0, 0] as [number, number]); const i = idx.get(f.tienda_id); if (i != null) a[i] = [Number(f.v), Number(f.e)]; s.set(f.codigo, a); }
+  return { tiendas: T, modelos: [{ variantes: [...s].map(([codigo, x]) => ({ codigo, nombre: nombres.get(codigo) ?? codigo, s: x })) }] };
 }
 /** Marca (o desmarca) un modelo como revisado en el pedido en curso. */
 export async function marcarRevisado(db: Db, modulo: Modulo, modeloId: string, valor: boolean) {
@@ -240,9 +292,8 @@ export type PreciosEnvio = Record<string, { fuente: string; precio: number }[]>;
 export async function marcarEnviado(db: Db, modulo: Modulo, id: number, cob = 15, precios: PreciosEnvio = {}) {
   // se guarda el reparto tal como quedó, para que el historial de envíos no cambie con cargas nuevas
   const p = await leerPedido(db, id, modulo);
-  // repartos cambiados a mano: de ahí aprende la app cómo repartes (solo la primera vez que se marca enviado)
-  const aMano = p.estado !== 'enviado' ? p.lineas.filter((l): l is LineaPedido & { reparto: Record<string, number> } => !!l.reparto) : [];
-  if (aMano.length) await H.aprenderDePedido(db, modulo, id, aMano, await analisis(db, modulo, cob));
+  // lo que escribiste a mano en «Enviar»: ya se fue aprendiendo al guardar; aquí se repasa por última vez (solo la primera vez que se marca enviado)
+  if (p.estado !== 'enviado') await H.aprenderDePedido(db, modulo, id, p.lineas, await analisis(db, modulo, cob));
   if (p.estado !== 'enviado' && p.lineas.some(l => !l.reparto)) {
     const rep = await repartoResuelto(db, modulo, p.lineas, undefined, cob);
     for (const l of p.lineas) if (!l.reparto) await db.q('update pedido_lineas set reparto = $3 where pedido_id = $1 and codigo = $2', [id, l.codigo, JSON.stringify(rep.get(l.codigo) ?? {})]);

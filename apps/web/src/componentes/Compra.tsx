@@ -8,6 +8,7 @@ import { api } from '../api.ts';
 import { conOrigen, conTotal, faltaClaro, origenModelo, totalModelo, useEstado } from '../estado.ts';
 import { Ayuda, BadgeEstatus, BadgePrio, Ico } from './ui.tsx';
 import { PopFiltro, describirFiltro, filtroActivo, pasaFiltro, type FiltroCol, type Valor } from './FiltroColumna.tsx';
+import { useVencimientosLuis } from './PorVencerLuis.tsx';
 
 const RAPIDOS: Record<string, (c: Calculo, g: Modelo, t: number, r: boolean) => boolean> = {
   Todos: () => true,
@@ -53,13 +54,31 @@ function MiniTiendas({ c }: { c: Calculo }) {
 export function Compra({ busqueda }: { busqueda: string }) {
   const { modulo, modelos, ctx, lineas, setLineas, abrirModelo, an, aviso, revisados, marcarRevisado } = useEstado();
   const qc = useQueryClient();
-  const [rapido, setRapido] = useState('Todos');
+  const [rapidoR, setRapido] = useState('Todos');
   const [filtros, setFiltros] = useState<Partial<Record<Col, FiltroCol>>>({});
   const [orden, setOrden] = useState<{ col: Col; dir: 1 | -1 }>({ col: 'v', dir: -1 });
   const [abierto, setAbierto] = useState<{ col: Col; ancla: DOMRect } | null>(null);
   const cerrar = useCallback(() => setAbierto(null), []);
   const usaDesc = modulo !== 'claro';   // en Claro no se marcan descontinuados (igual que en el v34)
   const defecto = origenPorDefecto(modulo);
+  // equipos de este modelo que están vencidos o por vencer en alguna tienda (reporte de consignación de Luis)
+  const venc = useVencimientosLuis();
+  const vencerDe = useCallback((g: Modelo) => {
+    let vencidos = 0, porVencer = 0;
+    const tiendas = new Map<string, number>();
+    for (const v of g.variantes) {
+      const r = venc.porCodigo.get(String(v.codigo).trim());
+      if (!r) continue;
+      vencidos += r.vencidos; porVencer += r.porVencer;
+      for (const t of r.tiendas) tiendas.set(t.tienda, (tiendas.get(t.tienda) ?? 0) + t.vencidos + t.porVencer);
+    }
+    if (!vencidos && !porVencer) return null;
+    const corto = (erp: string) => ctx.tiendas.find(t => t.erp.toUpperCase() === erp.toUpperCase())?.corto ?? erp;
+    return { vencidos, porVencer, detalle: [...tiendas].sort((a, b) => b[1] - a[1]).map(([t, n]) => `${corto(t)} ${n}`).join(' · ') };
+  }, [venc.porCodigo, ctx.tiendas]);
+  const conVencer = useMemo(() => modelos.filter(({ g }) => vencerDe(g)), [modelos, vencerDe]);
+  const rapido = rapidoR === 'Por vencer' && !conVencer.length ? 'Todos' : rapidoR;   // en otro módulo sin equipos por vencer vuelve a «Todos»
+  const rapidos = conVencer.length ? [...Object.keys(RAPIDOS), 'Por vencer'] : Object.keys(RAPIDOS);
   const TITULOS: Record<Col, string> = { nombre: 'Modelo', v: 'V', e: 'S', prioridad: 'Prioridad', estatus: 'Estatus', sugerido: 'Sugerido', comprar: 'Comprar', origen: modulo === 'claro' ? 'Almacén Claro' : 'Suplidor', desc: 'Descont.', revisado: 'Revisado' };
 
   /** Lo que muestra (d) y el número para ordenar o comparar (n) de cada columna. */
@@ -80,8 +99,8 @@ export function Compra({ busqueda }: { busqueda: string }) {
   }, [lineas, revisados, modulo, defecto]);
 
   // filas que pasan los chips rápidos y la búsqueda (sobre estas se aplican los filtros de columna)
-  const base = useMemo(() => modelos.filter(({ g, c }) => RAPIDOS[rapido](c, g, totalModelo(g, lineas), revisados.has(g.id))
-    && (!busqueda || (g.nombre + ' ' + g.variantes.map(v => v.codigo + ' ' + v.nombre).join(' ')).toLowerCase().includes(busqueda.toLowerCase()))), [modelos, rapido, busqueda, lineas, revisados]);
+  const base = useMemo(() => modelos.filter(({ g, c }) => (rapido === 'Por vencer' ? !!vencerDe(g) : (RAPIDOS[rapido] ?? RAPIDOS.Todos)(c, g, totalModelo(g, lineas), revisados.has(g.id)))
+    && (!busqueda || (g.nombre + ' ' + g.variantes.map(v => v.codigo + ' ' + v.nombre).join(' ')).toLowerCase().includes(busqueda.toLowerCase()))), [modelos, rapido, busqueda, lineas, revisados, vencerDe]);
   const pasaTodo = useCallback((x: { g: Modelo; c: Calculo }, salvo?: Col) => (Object.keys(filtros) as Col[]).every(k => k === salvo || pasaFiltro(filtros[k], valor(k, x))), [filtros, valor]);
   const lista = useMemo(() => {
     const L = base.filter(x => pasaTodo(x));
@@ -145,6 +164,15 @@ export function Compra({ busqueda }: { busqueda: string }) {
         </div>
       </section>
 
+      {conVencer.length > 0 && (() => {
+        const vs = conVencer.map(({ g }) => vencerDe(g)!), venc0 = vs.reduce((a, x) => a + x.vencidos, 0), por0 = vs.reduce((a, x) => a + x.porVencer, 0);
+        return (
+          <div role="alert" className="alert alert-soft alert-error mt-4 text-sm">
+            <Ico n="clock" /><span><b>{conVencer.length} {conVencer.length === 1 ? 'modelo tiene' : 'modelos tienen'} equipos vencidos o por vencer en las tiendas</b> ({venc0} vencidos, {por0} por vencer, según el reporte de consignación de Luis{venc.fechaReporte ? ` del ${new Date(venc.fechaReporte).toLocaleDateString('es-DO', { day: 'numeric', month: 'short' })}` : ''}). Antes de comprar más, mira si conviene moverlos.</span>
+            <button className="btn btn-sm" onClick={() => setRapido('Por vencer')}>Ver cuáles</button>
+          </div>);
+      })()}
+
       {an.vendidosSinExistencia.length > 0 && (
         <div role="alert" className="alert alert-soft alert-warning mt-4 text-sm">
           <Ico n="alert" /><span><b>{an.vendidosSinExistencia.length} artículo(s) vendidos ya no tienen existencia</b> en ninguna tienda: {an.vendidosSinExistencia.slice(0, 6).map(c => {
@@ -155,8 +183,8 @@ export function Compra({ busqueda }: { busqueda: string }) {
         <div className="px-4 py-2.5 border-b border-base-300 sticky top-16 bg-base-100 rounded-t-box z-20">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="opacity-60" title="Usa el ▾ de cada columna para ordenar y filtrar"><Ico n="filter" className="w-4 h-4" /></span>
-            {Object.keys(RAPIDOS).filter(k => usaDesc || k !== 'Descontinuados').map(k =>
-              <button key={k} onClick={() => setRapido(k)} className={`btn btn-xs rounded-full ${rapido === k ? 'btn-primary' : 'btn-ghost'}`}>{k}</button>)}
+            {rapidos.filter(k => usaDesc || k !== 'Descontinuados').map(k =>
+              <button key={k} onClick={() => setRapido(k)} className={`btn btn-xs rounded-full ${rapido === k ? 'btn-primary' : 'btn-ghost'} ${k === 'Por vencer' && rapido !== k ? 'text-error' : ''}`}>{k}{k === 'Por vencer' ? ` (${conVencer.length})` : ''}</button>)}
             <div className="ml-auto flex items-center gap-2 text-xs" title="Modelos que ya miraste en este pedido">
               <span className="opacity-70">Revisados <b className="num">{modelos.filter(m => revisados.has(m.g.id)).length}</b> de {modelos.length}</span>
               <div className="w-24 h-1.5 rounded-full bg-base-300 overflow-hidden"><i className="block h-full bg-success" style={{ width: `${modelos.length ? modelos.filter(m => revisados.has(m.g.id)).length / modelos.length * 100 : 0}%` }} /></div>
@@ -186,6 +214,9 @@ export function Compra({ busqueda }: { busqueda: string }) {
                     <div className="flex items-center gap-1.5 mt-1">
                       {g.variantes.map(v => <span key={v.codigo} className="swatch" style={{ background: v.hex }} title={v.color} />)}
                       {g.descontinuado && <span className="badge badge-xs badge-warning">descontinuado</span>}
+                      {(() => { const vz = vencerDe(g); return vz ? <span className={`badge badge-xs ${vz.vencidos ? 'badge-error' : 'badge-warning'}`}
+                        title={`En consignación, según Luis: ${vz.vencidos} vencidos y ${vz.porVencer} por vencer en tienda. ${vz.detalle}`}>
+                        {vz.vencidos ? `${vz.vencidos} ${vz.vencidos === 1 ? 'vencido' : 'vencidos'}` : ''}{vz.vencidos && vz.porVencer ? ' · ' : ''}{vz.porVencer ? `${vz.porVencer} por vencer` : ''}</span> : null; })()}
                       {c.grupo && <span className="badge badge-xs badge-secondary badge-outline" title={`Se compra junto con: ${c.grupo.miembros.filter(m => m.id !== g.id).map(m => titulo(m.nombre)).join(', ')}. Solo sugeriría ${c.grupo.sugInd}.`}>↔ {c.grupo.miembros.length - 1} sust.</span>}
                     </div>
                   </td>
@@ -199,7 +230,7 @@ export function Compra({ busqueda }: { busqueda: string }) {
                     <div className="join">
                       <button className="btn btn-sm join-item editable" aria-label="Quitar uno" onClick={() => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, t - 1, L, defecto)); }}>−</button>
                       <input type="number" min={0} className="input input-sm join-item cant num editable" placeholder="0" aria-label={`Cantidad de ${titulo(g.nombre)}`}
-                        value={t || ''} onChange={e => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, Number(e.target.value), L, defecto)); }} />
+                        value={t || ''} onFocus={e => e.target.select()} onChange={e => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, Number(e.target.value), L, defecto)); }} />
                       <button className="btn btn-sm join-item editable" aria-label="Agregar uno" onClick={() => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, t + 1, L, defecto)); }}>+</button>
                     </div>
                     {c.sugerido > 0 && !t && <button className="btn btn-link btn-xs px-1 editable" onClick={() => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, c.sugerido, L, defecto)); }}>usar {c.sugerido}</button>}

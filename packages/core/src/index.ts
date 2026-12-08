@@ -10,3 +10,5 @@ export * from './lista-foto.ts';
 export * from './lista-foto-excel.ts';
 export * from './hojas.ts';
 export * from './habitos.ts';
+export * from './ruta.ts';
+export * from './luis.ts';

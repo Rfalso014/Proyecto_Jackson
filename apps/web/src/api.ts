@@ -1,5 +1,12 @@
 import type { Analisis, CantidadTraslado, DecisionParado, LineaPedido, Modulo, Pedido } from '@baldera/core/tipos';
 import type { RutaGuardada } from '@baldera/core/calculo';
+import type { AvisoLuis, MoverLuis, RespuestaSugerencias, SugerenciaLuis, TrasladoAceptado, TrasladoLuis, VencimientoLuis, VencimientosLuis } from '@baldera/core/luis';
+
+/** Estado de la conexión con la web de Luis. La llave nunca llega al navegador. */
+export interface EstadoLuis {
+  configurada: boolean; conLlave?: boolean; direccion: string; conectado: boolean; nombre: string | null; permisos: string[]; error: string | null;
+  ultimoEnvio: { cuando: string; filas: number; equipos: number; ok: boolean; recibidas: number | null; cambiaron: boolean | null; mensaje: string } | null;
+}
 
 async function pedir<T>(url: string, init: RequestInit = {}): Promise<T> {
   const r = await fetch(url, { ...init, headers: { 'x-asistente': '1', ...(init.body && !(init.body instanceof FormData) ? { 'content-type': 'application/json' } : {}), ...init.headers } });
@@ -23,8 +30,10 @@ export interface QuiebresCarga { id: number; creado: string; desde: string | nul
 export type GrupoPrecio = 'claro' | 'otros';
 export interface NumeroWa { id: number; numero: string; nombre: string; fuenteId: number | null; suplidor: string | null }
 export interface EstadoWa { estado: 'apagado' | 'iniciando' | 'qr' | 'conectado'; qr: string | null; numero: string | null; nombre: string | null; error: string | null; desde: string | null;
-  buscando: boolean; ultimaBusqueda: { cuando: string; nuevas: number; errores: string[] } | null; haySesion: boolean; numeros: NumeroWa[] }
-export interface FotoWa { id: number; numero: string; quien: string; fuenteId: number | null; suplidor: string | null; fecha: string; texto: string; estado: 'nueva' | 'leida' | 'descartada'; listaId: number | null }
+  paso?: 'abriendo' | 'vinculado' | 'cargando' | null; carga?: number | null; conSesion?: boolean; qrHasta?: string | null;
+  buscando: boolean; ultimaBusqueda: { cuando: string; nuevas: number; errores: string[] } | null; haySesion: boolean; numeros: NumeroWa[];
+  repetidas?: { n: number; cuando: string; numero: string; fecha: string; igualA: 'pendiente' | 'leida'; fechaOriginal: string }[] }
+export interface FotoWa { id: number; numero: string; quien: string; fuenteId: number | null; suplidor: string | null; fecha: string; texto: string; estado: 'nueva' | 'leida' | 'descartada'; listaId: number | null; yaLeida: string | null }
 export interface FuentePrecio { id: number; nombre: string; url: string; grupo: GrupoPrecio; activo: boolean; estado: 'ok' | 'vacia' | 'js' | 'pdf' | 'foto' | 'login' | 'error' | null; detalle: string | null; leida: string | null; tipo: 'enlace' | 'foto'; vigencia?: string | null; listaId?: number | null }
 export interface ItemPrecio { id: number; fuente: number; nombre: string; precio: number; anterior: number | null; visto: string; modulo: string | null; modeloId: string | null; vinculo: 'pendiente' | 'confirmado' | 'ignorado' }
 export interface ArticuloErp { codigo: string; descripcion: string; base: string; importe: number; marca: string; tipo: string; red: string }
@@ -85,7 +94,21 @@ export const api = {
   respaldar: () => pedir<{ archivo: string; bytes: number }>('/api/respaldos', { method: 'POST', body: '{}' }),
   analisis: (m: Modulo, cob: number, carga?: number | null) => pedir<Analisis>(`/api/analisis?modulo=${m}&cob=${cob}${carga ? `&carga=${carga}` : ''}`),
   cargas: (m: Modulo) => pedir<CargaListada[]>(`/api/cargas?modulo=${m}`),
+  rutaExcel: async (modulo: Modulo, titulo: string, encabezado: string[], filas: (string | number)[][]) => {
+    const r = await fetch('/api/traslados/ruta/excel', { method: 'POST', headers: { 'x-asistente': '1', 'content-type': 'application/json' }, body: JSON.stringify({ modulo, titulo, encabezado, filas }) });
+    if (!r.ok) throw new Error(`Error ${r.status}`);
+    return r.blob();
+  },
   trasladosExcelUrl: (m: Modulo, cob: number, solo: boolean, maxMin: number | null) => `/api/traslados/excel?modulo=${m}&cob=${cob}&solo=${solo ? 1 : 0}${maxMin ? `&maxMin=${maxMin}` : ''}`,
+  /** Excel solo con lo aceptado (lo que va a Luis) */
+  aceptadosExcelUrl: (m: Modulo, cob: number) => `/api/traslados/excel?modulo=${m}&cob=${cob}&aceptados=1`,
+  aceptados: () => pedir<TrasladoAceptado[]>('/api/traslados/aceptados'),
+  /** cantidad null o 0 = quitarlo */
+  aceptar: (x: { modulo: Modulo; codigo: string; de: number; a: number; cantidad: number | null; modelo?: string; motivo?: string }) =>
+    pedir<TrasladoAceptado[]>('/api/traslados/aceptado', { method: 'PUT', body: JSON.stringify(x) }),
+  /** «Aceptar todos» */
+  aceptarVarios: (modulo: Modulo, items: { codigo: string; de: number; a: number; cantidad: number; modelo?: string; motivo?: string }[]) =>
+    pedir<TrasladoAceptado[]>('/api/traslados/aceptados', { method: 'PUT', body: JSON.stringify({ modulo, items }) }),
   rutas: () => pedir<RutaConGeo[]>('/api/rutas'),
   partesBorrables: () => pedir<Record<string, string>>('/api/datos/partes'),
   borrarDatos: (b: { partes: string[]; bot: boolean; confirmar: string }) => pedir<{ respaldo: string; partes: string[]; bot: { reportes: number } | null }>('/api/datos/borrar', { method: 'POST', body: JSON.stringify(b) }),
@@ -128,6 +151,22 @@ export const api = {
   nuevos: () => pedir<Nuevos>('/api/nuevos'),
   colocarNuevos: (b: { cargas?: number[]; lista?: number | null } = {}) => pedir<{ modulos: Modulo[]; precios: { ep: number; claro: number; acc: number } | null }>('/api/nuevos/colocar', { method: 'POST', body: JSON.stringify(b) }),
   descartarNuevo: (b: { carga?: number; lista?: number }) => pedir('/api/nuevos/descartar', { method: 'POST', body: JSON.stringify(b) }),
+  /** Igual que subirListaErp, pero dice cuánto se ha subido (para la pantalla de carga). */
+  subirListaErpConAvance: (fd: FormData, avance: (porc: number) => void, subido: () => void) => new Promise<{ filas: number; sinPrecio: number; ep: number; claro: number; acc: number }>((ok, mal) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', '/api/precios/erp');
+    x.setRequestHeader('x-asistente', '1');
+    x.upload.onprogress = e => { if (e.lengthComputable) avance(e.loaded / e.total * 100); };
+    x.upload.onload = () => subido();
+    x.onload = () => {
+      let d: { error?: string } | null = null;
+      try { d = JSON.parse(x.responseText); } catch { /* no es JSON */ }
+      if (x.status === 401) window.dispatchEvent(new Event('ac-sesion'));
+      if (x.status >= 200 && x.status < 300) ok(d as never); else mal(new Error(d?.error || `Error ${x.status}`));
+    };
+    x.onerror = () => mal(new Error('No se pudo conectar con la app. Revisa que el servidor esté encendido.'));
+    x.send(fd);
+  }),
   subirListaErp: (fd: FormData) => pedir<{ filas: number; sinPrecio: number; ep: number; claro: number; acc: number }>('/api/precios/erp', { method: 'POST', body: fd }),
   leerFoto: (fd: FormData) => pedir<LecturaFoto>('/api/precios/foto/leer', { method: 'POST', body: fd }),
   guardarListaFoto: (b: { token?: string; fuenteId?: number | null; nombre?: string; vigencia?: string | null; itbis: boolean; filas: { marca: string; modelo: string; precio: number | null; revisada: boolean; duda: string | null }[] }) =>
@@ -138,7 +177,7 @@ export const api = {
   whatsappDesconectar: () => pedir<EstadoWa>('/api/whatsapp/desconectar', { method: 'POST', body: '{}' }),
   whatsappAgregarNumero: (b: { numero: string; nombre: string; fuenteId: number | null; suplidorNuevo?: string }) => pedir<{ id: number }>('/api/whatsapp/numeros', { method: 'POST', body: JSON.stringify(b) }),
   whatsappQuitarNumero: (id: number) => pedir(`/api/whatsapp/numeros/${id}`, { method: 'DELETE' }),
-  whatsappBuscar: (dias: number) => pedir<{ nuevas: number; revisados: number; numeros: number; dias: number; errores: string[] }>('/api/whatsapp/buscar', { method: 'POST', body: JSON.stringify({ dias }) }),
+  whatsappBuscar: (dias: number) => pedir<{ nuevas: number; repetidas: number; revisados: number; numeros: number; dias: number; errores: string[] }>('/api/whatsapp/buscar', { method: 'POST', body: JSON.stringify({ dias }) }),
   whatsappFotos: () => pedir<FotoWa[]>('/api/whatsapp/fotos'),
   whatsappDescartar: (id: number) => pedir(`/api/whatsapp/fotos/${id}/descartar`, { method: 'POST', body: '{}' }),
   whatsappLeida: (id: number, listaId: number) => pedir(`/api/whatsapp/fotos/${id}/leida`, { method: 'POST', body: JSON.stringify({ listaId }) }),
@@ -152,4 +191,18 @@ export const api = {
   aceptarPrecios: (m: Modulo, items: { id: number; modeloId: string }[]) => pedir<{ ok: boolean; n: number }>('/api/precios/items', { method: 'PUT', body: JSON.stringify({ modulo: m, items }) }),
   vincularPrecio: (id: number, m: Modulo, b: { modeloId?: string | null; vinculo: 'pendiente' | 'confirmado' | 'ignorado' }) => pedir(`/api/precios/items/${id}`, { method: 'PUT', body: JSON.stringify({ modulo: m, ...b }) }),
   descontinuar: (m: Modulo, codigo: string, valor: boolean) => pedir('/api/descontinuados', { method: 'PUT', body: JSON.stringify({ modulo: m, codigo, valor }) }),
+
+  /* ---- web de Luis (pasa por nuestro servidor) ---- */
+  luisEstado: () => pedir<EstadoLuis>('/api/luis/estado'),
+  luisEnviarSugerencias: (sugerencias: SugerenciaLuis[]) => pedir<RespuestaSugerencias>('/api/luis/sugerencias', { method: 'PUT', body: JSON.stringify({ sugerencias }) }),
+  /** Envía a Luis todo lo aceptado (todos los módulos). Reemplaza lo que se le envió antes. */
+  luisEnviarAceptados: (cob: number) => pedir<RespuestaSugerencias>('/api/luis/enviar-aceptados', { method: 'POST', body: JSON.stringify({ cob }) }),
+  luisMover: () => pedir<MoverLuis>('/api/luis/mover'),
+  luisTraslados: (estado: 'pendiente' | 'hecho' | 'cancelado' | 'todos') => pedir<TrasladoLuis[] | { traslados: TrasladoLuis[] }>(`/api/luis/traslados?estado=${estado}`),
+  luisNuevoTraslado: (b: { imei: string; desde: string; hacia: string; nota?: string; id_envio: string }) => pedir<TrasladoLuis & { repetido?: boolean }>('/api/luis/traslados', { method: 'POST', body: JSON.stringify(b) }),
+  luisCambiarTraslado: (id: number | string, b: { desde?: string; hacia?: string; nota?: string }) => pedir<TrasladoLuis>(`/api/luis/traslados/${id}`, { method: 'PATCH', body: JSON.stringify(b) }),
+  luisEstadoTraslado: (id: number | string, estado: 'pendiente' | 'hecho' | 'cancelado') => pedir<TrasladoLuis>(`/api/luis/traslados/${id}/estado`, { method: 'PUT', body: JSON.stringify({ estado }) }),
+  luisHecho: (id: number | string, hecho = true) => pedir<TrasladoLuis>('/api/luis/traslados/hecho', { method: 'PUT', body: JSON.stringify({ id, ...(hecho ? {} : { hecho: false }) }) }),
+  luisVencimientos: () => pedir<VencimientoLuis[] | VencimientosLuis>('/api/luis/vencimientos'),
+  luisAvisos: (despuesDe: number) => pedir<{ avisos: AvisoLuis[]; ultimo: number }>(`/api/luis/avisos?despues_de=${despuesDe}`),
 };

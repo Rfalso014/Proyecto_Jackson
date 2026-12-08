@@ -5,9 +5,11 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { abrir, type Db } from '../src/db.ts';
 import { copiarBase } from '../src/copiar-base.ts';
+import { sugerenciasDeAceptados } from '@baldera/core/luis';
 import * as D from '../src/datos.ts';
 import * as P from '../src/precios.ts';
 import * as WA from '../src/whatsapp.ts';
+import type { Message } from 'whatsapp-web.js';
 
 const aqui = dirname(fileURLToPath(import.meta.url));
 let db: Db;
@@ -103,7 +105,7 @@ describe('cerrar un pedido', () => {
     // ventas 10, 6, 3, 0 y existencia 0 en las cuatro tiendas
     for (const [k, v] of [10, 6, 3, 0].entries()) await db.q('insert into carga_filas (carga_id, codigo, tienda_id, v, e) values ($1, $2, $3, $4, 0)', [c.id, 'EP001', T[k].id, v]);
     const reparto = { [T[0].id]: 4, [T[1].id]: 4, [T[2].id]: 2, [T[3].id]: 1 };
-    const p = await D.guardarLineas(db, 'ep', [{ codigo: 'EP001', cantidad: 11, origen: 'BRITO', reparto }]);
+    const p = await D.guardarLineas(db, 'ep', [{ codigo: 'EP001', cantidad: 11, origen: 'BRITO', reparto, tocadas: Object.keys(reparto) }]);
 
     await D.marcarEnviado(db, 'ep', p.id!, 15);
     const hab = await db.q<{ tienda_id: number; recibe: string; muestras: number }>(`select tienda_id, recibe, muestras from reparto_habitos where fuente = 'app' and modulo = 'ep' order by tienda_id`);
@@ -115,6 +117,67 @@ describe('cerrar un pedido', () => {
     const filas = hab.length;
     await D.marcarEnviado(db, 'ep', p.id!, 15);   // marcarlo otra vez no vuelve a aprender
     expect(await n(`reparto_habitos where fuente = 'app'`)).toBe(filas);
+  });
+});
+
+describe('reparto aprendido en vivo', () => {
+  it('aprende al guardar, solo de las tiendas que tocaste; lo que queda en 0 no cuenta', async () => {
+    await db.q(`delete from reparto_habitos where fuente = 'app'`);
+    await db.q(`delete from pedidos where modulo = 'ep' and estado = 'borrador'`);
+    const T = (await D.tiendas(db)).filter(t => t.activa && !t.especial && t.zona !== 'Almacén').slice(0, 4);
+    const [c] = await db.q<{ id: number }>(`insert into cargas (modulo, desde, hasta, dias, colocada) values ('ep', '2026-12-01', '2026-12-06', 6, true) returning id`);
+    await db.q(`insert into articulos (modulo, codigo, nombre) values ('ep', 'EP002', 'EP TECNO SPARK 20 AZUL') on conflict do nothing`);
+    for (const [k, v] of [8, 4, 2, 1].entries()) await db.q('insert into carga_filas (carga_id, codigo, tienda_id, v, e) values ($1, $2, $3, $4, 1)', [c.id, 'EP002', T[k].id, v]);
+    const tiendasApp = async () => (await db.q<{ tienda_id: number }>(`select tienda_id from reparto_habitos where fuente = 'app' and modulo = 'ep' order by tienda_id`)).map(r => r.tienda_id);
+    // las cuatro con reparto (lo sugerido), pero solo escribiste en dos
+    const reparto = { [T[0].id]: 5, [T[1].id]: 3, [T[2].id]: 1, [T[3].id]: 1 };
+    await D.guardarLineas(db, 'ep', [{ codigo: 'EP002', cantidad: 10, origen: 'BRITO', reparto, tocadas: [String(T[0].id), String(T[1].id)] }]);
+    expect(await tiendasApp()).toEqual([T[0].id, T[1].id].sort((a, b) => a - b));   // sin marcar enviado
+    // sin tocar ninguna tienda (reparto sugerido aceptado tal cual): no hay nada aprendido de este pedido
+    await D.guardarLineas(db, 'ep', [{ codigo: 'EP002', cantidad: 10, origen: 'BRITO', reparto, tocadas: null }]);
+    expect(await tiendasApp()).toEqual([]);
+    // lo que tocaste quedó en 0: no cuenta como distribución
+    await D.guardarLineas(db, 'ep', [{ codigo: 'EP002', cantidad: 2, origen: 'BRITO', reparto: { [T[2].id]: 1, [T[3].id]: 1 }, tocadas: [String(T[0].id), String(T[1].id)] }]);
+    expect(await tiendasApp()).toEqual([]);
+  });
+});
+
+describe('traslados aceptados', () => {
+  it('guarda, cambia la cantidad y quita; a Luis va solo lo aceptado', async () => {
+    await db.q('delete from traslado_aceptados');
+    const T = (await D.tiendas(db)).filter(t => t.activa && !t.especial).slice(0, 3);
+    await D.guardarAceptado(db, { modulo: 'ep', codigo: 'EP002', de: T[0].id, a: T[1].id, cantidad: 3, modelo: 'Tecno Spark 20 Azul', motivo: 'exceso' });
+    await D.guardarAceptado(db, { modulo: 'ep', codigo: 'EP002', de: T[0].id, a: T[2].id, cantidad: 2 });
+    let acc = await D.guardarAceptado(db, { modulo: 'ep', codigo: 'EP002', de: T[0].id, a: T[1].id, cantidad: 5 });   // cambia la cantidad
+    expect(acc.map(x => [x.a, x.cantidad, x.modelo])).toEqual([[T[2].id, 2, null], [T[1].id, 5, 'Tecno Spark 20 Azul']]);
+    const s = sugerenciasDeAceptados(await D.tiendas(db), acc);
+    expect(s.map(x => [x.desde, x.hacia, x.cantidad]).sort()).toEqual([[T[0].erp, T[1].erp, 5], [T[0].erp, T[2].erp, 2]].sort());
+    acc = await D.guardarAceptado(db, { modulo: 'ep', codigo: 'EP002', de: T[0].id, a: T[2].id, cantidad: null });   // quitar
+    expect(acc).toHaveLength(1);
+    expect(await D.aceptados(db, 'ac')).toEqual([]);
+    await db.q('delete from traslado_aceptados');
+  });
+  it('«Aceptar todos» no cambia la cantidad de lo que ya estaba aceptado', async () => {
+    await db.q('delete from traslado_aceptados');
+    const T = (await D.tiendas(db)).filter(t => t.activa && !t.especial).slice(0, 3);
+    await D.guardarAceptado(db, { modulo: 'ep', codigo: 'EP002', de: T[0].id, a: T[1].id, cantidad: 7 });
+    const acc = await D.aceptarVarios(db, 'ep', [{ codigo: 'EP002', de: T[0].id, a: T[1].id, cantidad: 2 }, { codigo: 'EP002', de: T[0].id, a: T[2].id, cantidad: 4 }, { codigo: 'EP003', de: T[1].id, a: T[2].id, cantidad: 0 }]);
+    expect(acc.map(x => [x.a, x.cantidad]).sort()).toEqual([[T[1].id, 7], [T[2].id, 4]].sort());
+    await db.q('delete from traslado_aceptados');
+  });
+
+  it('una tienda que no existe da 400, y «Aceptar todos» no guarda ninguno (todo o nada)', async () => {
+    await db.q('delete from traslado_aceptados');
+    const T = (await D.tiendas(db)).filter(t => t.activa && !t.especial).slice(0, 3);
+    await expect(D.guardarAceptado(db, { modulo: 'ep', codigo: 'EP002', de: T[0].id, a: 999999, cantidad: 1 })).rejects.toMatchObject({ statusCode: 400 });
+    await expect(D.aceptarVarios(db, 'ep', [
+      { codigo: 'EP002', de: T[0].id, a: T[1].id, cantidad: 1 },
+      { codigo: 'EP003', de: T[0].id, a: 999999, cantidad: 1 },
+      { codigo: 'EP004', de: T[1].id, a: T[2].id, cantidad: 1 },
+    ])).rejects.toMatchObject({ statusCode: 400 });
+    expect(await n('traslado_aceptados')).toBe(0);
+    // quitar (cantidad null) no revisa tiendas: siempre se puede
+    await expect(D.guardarAceptado(db, { modulo: 'ep', codigo: 'EP002', de: T[0].id, a: 999999, cantidad: null })).resolves.toEqual([]);
   });
 });
 
@@ -175,6 +238,32 @@ describe('WhatsApp: números y fotos', () => {
     expect(despues.find(f => f.id === x.id)).toMatchObject({ estado: 'leida', listaId: lista });
     expect(despues.some(f => f.id === y.id)).toBe(false);
     expect(await n(`whatsapp_fotos where foto is not null`)).toBe(0);
+  });
+
+  it('la misma imagen ya leída vuelve a salir, avisando que es la misma', async () => {
+    const [z] = await db.q<{ id: number }>(`insert into whatsapp_fotos (mensaje_id, numero, fecha, foto, foto_tipo, huella) values ('m3', '18095550188', now(), $1, 'image/jpeg', 'h1') returning id`, [new Uint8Array([1])]);
+    const f = (await WA.fotos(db)).find(x => x.id === z.id);
+    expect(f).toMatchObject({ estado: 'nueva' });
+    expect(f?.yaLeida).toBeTruthy();
+    await WA.descartar(db, z.id);
+  });
+
+  it('una imagen repetida no se pone dos veces si está pendiente, y siempre queda el aviso', async () => {
+    const datos = Buffer.from([0xff, 0xd8, 0xff, 9, 9, 9]).toString('base64');
+    const msj = (id: string) => ({ id: { _serialized: id }, timestamp: Math.floor(Date.now() / 1000), body: '', downloadMedia: async () => ({ data: datos, mimetype: 'image/jpeg' }) }) as unknown as Message;
+    const antes = WA.estado(false).repetidas.length;
+    expect(await WA.guardarFoto(db, msj('r1'), '18095550188')).toBe('nueva');
+    expect(await WA.guardarFoto(db, msj('r1'), '18095550188')).toBe('ya');           // el mismo mensaje no cuenta
+    expect(await WA.guardarFoto(db, msj('r2'), '18095550188')).toBe('repetida');     // misma imagen, otro mensaje
+    expect(WA.estado(false).repetidas.at(-1)).toMatchObject({ igualA: 'pendiente', numero: '18095550188' });
+    const [{ id }] = await db.q<{ id: number }>(`select id from whatsapp_fotos where mensaje_id = 'r1'`);
+    const [{ id: lista }] = await db.q<{ id: number }>('select id from precio_listas limit 1');
+    await WA.marcarLeida(db, id, lista);
+    expect(await WA.guardarFoto(db, msj('r3'), '18095550188')).toBe('nueva');        // ya leída: vuelve a salir
+    expect(WA.estado(false).repetidas.at(-1)).toMatchObject({ igualA: 'leida' });
+    expect(WA.estado(false).repetidas.length).toBe(antes + 2);
+    const [{ id: r3 }] = await db.q<{ id: number }>(`select id from whatsapp_fotos where mensaje_id = 'r3'`);
+    await WA.descartar(db, r3);
   });
 
   it('buscar sin WhatsApp conectado avisa', async () => {

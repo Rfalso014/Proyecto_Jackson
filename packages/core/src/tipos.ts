@@ -101,6 +101,8 @@ export interface LineaPedido {
   origen: string;                       // almacén Claro o suplidor
   reparto: Record<string, number> | null; // tiendaId -> unidades; null = automático
   disponible?: number | null;           // Claro: lo que Claro tenía de lo pedido (null = no se sabe)
+  /** Tiendas (ids) donde la persona escribió a mano en «Enviar». Solo esas cuentan para el reparto aprendido. */
+  tocadas?: string[] | null;
 }
 
 export interface Pedido {

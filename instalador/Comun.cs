@@ -25,14 +25,41 @@ namespace Asistente
         public const string CredToken = "AsistenteCompras/GitHubToken";
         public const string CredAdminBd = "AsistenteCompras/PostgresAdmin";
         public const int PuertoPorDefecto = 5180;
+        public const string RecursoPaquete = "Asistente.paquete";
+        public const string ReglaFirewall = "Asistente de Compras (puerto {0})";
         public const string VersionNode = "24.19.0";
         public const string Exe = "AsistentePanel.exe";
     }
 
-    /// <summary>El paquete es un .zip con el programa y su version.json. Lo protege el repositorio privado de GitHub:
-    /// sin un token con acceso no se puede bajar.</summary>
+    /// <summary>El paquete es un .zip con el programa y su version.json. Va dentro de InstalarAsistente.exe (sin clave)
+    /// y también en la rama `update` de GitHub, para «Actualizar» en las PC que tengan acceso.</summary>
     static class Paquete
     {
+        /// <summary>El paquete que trae dentro este mismo .exe (el instalador). null si se compiló sin él.</summary>
+        public static byte[] Incluido()
+        {
+            using (var s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream(Ajustes.RecursoPaquete))
+            {
+                if (s == null) return null;
+                using (var ms = new MemoryStream()) { s.CopyTo(ms); return ms.ToArray(); }
+            }
+        }
+
+        /// <summary>Lee un paquete de un archivo: el asistente.pkg o un InstalarAsistente.exe (saca el que trae dentro, sin ejecutarlo).</summary>
+        public static byte[] DeArchivo(string ruta)
+        {
+            var d = File.ReadAllBytes(ruta);
+            if (d.Length < 2 || d[0] != (byte)'M' || d[1] != (byte)'Z') return d;
+            System.Reflection.Assembly a;
+            try { a = System.Reflection.Assembly.ReflectionOnlyLoad(d); }
+            catch (Exception) { throw new InvalidDataException("Ese .exe no es el instalador del Asistente de Compras."); }
+            using (var s = a.GetManifestResourceStream(Ajustes.RecursoPaquete))
+            {
+                if (s == null) throw new InvalidDataException("Ese .exe no trae el programa dentro: elige el InstalarAsistente.exe nuevo.");
+                using (var ms = new MemoryStream()) { s.CopyTo(ms); return ms.ToArray(); }
+            }
+        }
+
         public static byte[] Comprobar(byte[] p)
         {
             if (p == null || p.Length < 22 || p[0] != (byte)'P' || p[1] != (byte)'K')
@@ -195,6 +222,9 @@ namespace Asistente
             catch (WebException e) { throw Explicar(e); }
         }
 
+        /// <summary>¿Hay en esta PC un token guardado o un inicio de sesión de Git? (No dice si sirve.)</summary>
+        public static bool HayAcceso() { return !string.IsNullOrEmpty(Credenciales.Leer(Ajustes.CredToken)) || !string.IsNullOrEmpty(TokenDeGit()); }
+
         /// <summary>Prueba el token guardado en esta PC y el inicio de sesión de Git; `pedirToken` se llama solo si ninguno sirve.</summary>
         public static byte[] BajarPaquete(Func<string> pedirToken)
         {
@@ -344,9 +374,52 @@ namespace Asistente
     /// <summary>Encender y apagar la app (Node.js). Solo apaga el proceso del puerto si de verdad es el Node de esta instalación.</summary>
     class Servidor
     {
-        public readonly string Raiz; public readonly int Puerto;
+        public readonly string Raiz; public int Puerto { get; private set; }
         Process ultimo;
         public Servidor(string raiz, int puerto) { Raiz = raiz; Puerto = puerto; }
+
+        public static int PuertoGuardado(string raiz)
+        {
+            var f = Path.Combine(raiz, "panel.ini");
+            try
+            {
+                if (File.Exists(f))
+                    foreach (var l in File.ReadAllLines(f))
+                        if (l.StartsWith("puerto=")) return int.Parse(l.Substring(7).Trim());
+            }
+            catch (Exception) { }
+            return Ajustes.PuertoPorDefecto;
+        }
+
+        public void GuardarPuerto() { File.WriteAllText(Path.Combine(Raiz, "panel.ini"), "puerto=" + Puerto + Environment.NewLine, Encoding.ASCII); }
+
+        /// <summary>Si el puerto lo tiene otro programa, pasa al siguiente libre (5181, 5182…) y lo guarda en panel.ini.
+        /// Si las otras PC ya entraban por el firewall, abre también el puerto nuevo. Devuelve true si cambió.</summary>
+        public bool AsegurarPuerto(Action<string> log)
+        {
+            var pid = PidDelPuerto();
+            if (pid != null ? EsNuestro(pid.Value) : PuertoLibre(Puerto)) return false;
+            var viejo = Puerto;
+            for (var p = viejo + 1; p <= viejo + 50; p++)
+            {
+                if (PidDe(p) != null || !PuertoLibre(p)) continue;
+                Puerto = p;
+                GuardarPuerto();
+                log("El puerto " + viejo + " lo está usando otro programa: el Asistente usará el " + p + ". Desde otras PC ahora se entra con " + UrlRed() + ".");
+                if (Firewall.Existe(viejo)) Firewall.Abrir(p, log, log);
+                return true;
+            }
+            throw new IOException("Los puertos " + viejo + " a " + (viejo + 50) + " están ocupados por otros programas. Cierra alguno y vuelve a intentar.");
+        }
+
+        /// <summary>Prueba a escuchar en el puerto (como lo hará el programa). También detecta puertos reservados por Windows.</summary>
+        static bool PuertoLibre(int p)
+        {
+            var l = new TcpListener(IPAddress.Any, p) { ExclusiveAddressUse = true };
+            try { l.Start(); return true; }
+            catch (SocketException) { return false; }
+            finally { try { l.Stop(); } catch (Exception) { } }
+        }
 
         public string Node { get { return Path.Combine(Raiz, "node", "node.exe"); } }
         public string NpmCli { get { return Path.Combine(Raiz, "node", "node_modules", "npm", "bin", "npm-cli.js"); } }
@@ -374,17 +447,21 @@ namespace Asistente
             return "http://" + Environment.MachineName + ":" + Puerto;
         }
 
-        public int? PidDelPuerto()
+        public int? PidDelPuerto() { return PidDe(Puerto); }
+
+        static int? PidDe(int puerto)
         {
             var o = Procesos.Salida("netstat", "-ano -p TCP", null, 15000, null, null);
             foreach (var l in o.Split('\n'))
             {
                 var p = l.Split(new[] { ' ', '\t', '\r' }, StringSplitOptions.RemoveEmptyEntries);
                 int pid;
-                if (p.Length >= 5 && p[3] == "LISTENING" && p[1].EndsWith(":" + Puerto) && int.TryParse(p[4], out pid)) return pid;
+                if (p.Length >= 5 && p[3] == "LISTENING" && p[1].EndsWith(":" + puerto) && int.TryParse(p[4], out pid)) return pid;
             }
             return null;
         }
+
+        bool EsNuestro(int pid) { return string.Equals(RutaDelProceso(pid), Node, StringComparison.OrdinalIgnoreCase); }
 
         static string RutaDelProceso(int pid)
         {
@@ -393,7 +470,8 @@ namespace Asistente
             return "";
         }
 
-        public bool Encendido() { return PidDelPuerto() != null; }
+        /// <summary>Encendido = el Node de esta instalación escucha en el puerto (otro programa en el mismo puerto no cuenta).</summary>
+        public bool Encendido() { var pid = PidDelPuerto(); return pid != null && EsNuestro(pid.Value); }
 
         public bool Responde()
         {
@@ -409,9 +487,7 @@ namespace Asistente
         public void Apagar()
         {
             var pid = PidDelPuerto();
-            if (pid == null) return;
-            if (!string.Equals(RutaDelProceso(pid.Value), Node, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("El puerto " + Puerto + " lo está usando otro programa. No se apagó.");
+            if (pid == null || !EsNuestro(pid.Value)) return;   // el puerto lo tiene otro programa: no se toca
             Procesos.Correr("taskkill", "/PID " + pid.Value + " /T /F", null, null, 15000, null, null);
             for (int i = 0; i < 40 && Encendido(); i++) System.Threading.Thread.Sleep(250);
             if (Encendido()) throw new InvalidOperationException("No se pudo apagar el programa.");
@@ -423,10 +499,11 @@ namespace Asistente
             return new Dictionary<string, string> { { "PORT", Puerto.ToString() }, { "PATH", Path.Combine(Raiz, "node") + ";" + Environment.GetEnvironmentVariable("PATH") }, { "NODE_ENV", "production" } };
         }
 
-        public void Iniciar()
+        public void Iniciar(Action<string> log = null)
         {
             if (!File.Exists(Node)) throw new FileNotFoundException("Falta Node.js en " + Node + ". Vuelve a ejecutar el instalador.");
             if (Encendido()) return;
+            AsegurarPuerto(log ?? (t => { }));
             Directory.CreateDirectory(Path.GetDirectoryName(RutaLog));
             try { if (File.Exists(RutaLog) && new FileInfo(RutaLog).Length > 5000000) { File.Copy(RutaLog, RutaLog + ".1", true); File.Delete(RutaLog); } } catch (Exception) { }
             File.AppendAllText(RutaLog, Environment.NewLine + "=== Inicio " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ===" + Environment.NewLine);
@@ -487,6 +564,31 @@ namespace Asistente
         }
     }
 
+    /// <summary>Regla del firewall para que las otras PC de la oficina entren (solo red privada o de dominio).</summary>
+    static class Firewall
+    {
+        public static bool Existe(int puerto)
+        {
+            var regla = string.Format(Ajustes.ReglaFirewall, puerto);
+            return Procesos.Salida("netsh", "advfirewall firewall show rule name=\"" + regla + "\"", null, 20000, null, null).Contains(regla);
+        }
+
+        /// <summary>Windows pide permiso de administrador una vez. Si no se da, el programa sigue funcionando en esta PC.</summary>
+        public static void Abrir(int puerto, Action<string> log, Action<string> avisar)
+        {
+            var regla = string.Format(Ajustes.ReglaFirewall, puerto);
+            if (Existe(puerto)) { log("El puerto " + puerto + " ya estaba abierto para la red."); return; }
+            log("Abriendo el puerto " + puerto + " para las otras PC de la oficina. Windows pedirá permiso de administrador…");
+            try
+            {
+                var si = new ProcessStartInfo("netsh", "advfirewall firewall add rule name=\"" + regla + "\" dir=in action=allow protocol=TCP localport=" + puerto + " profile=private,domain") { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
+                using (var p = Process.Start(si)) { p.WaitForExit(120000); if (p.ExitCode != 0) throw new IOException("código " + p.ExitCode); }
+                log("Puerto " + puerto + " abierto (solo red privada o de dominio).");
+            }
+            catch (Exception e) { avisar("No se abrió el puerto " + puerto + " en el firewall (" + e.Message + "). En esta PC funciona igual; para entrar desde otras PC vuelve a ejecutar el instalador y acepta el permiso."); }
+        }
+    }
+
     /// <summary>La actualización completa. Si la versión nueva no arranca, deja la anterior funcionando.</summary>
     static class Actualizar
     {
@@ -511,7 +613,7 @@ namespace Asistente
                 ap.Aplicar(zip);
                 if (ap.RequisitosCambiaron) { log("Instalando librerías nuevas (puede tardar unos minutos)…"); sv.InstalarRequisitos(log); }
                 log("Encendiendo la versión nueva…");
-                sv.Iniciar();
+                sv.Iniciar(log);
                 if (!sv.EsperarArriba(120)) throw new IOException("La versión nueva no arrancó:\n" + sv.FinDelLog(15));
             }
             catch (Exception e)

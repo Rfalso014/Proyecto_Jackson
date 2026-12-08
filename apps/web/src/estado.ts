@@ -27,6 +27,20 @@ export const useEstado = () => { const e = useContext(Ctx); if (!e) throw new Er
 export const totalModelo = (g: Modelo, L: Lineas) => g.variantes.reduce((a, v) => a + (L[v.codigo]?.cantidad || 0), 0);
 export const origenModelo = (g: Modelo, L: Lineas, defecto: string) => g.variantes.map(v => L[v.codigo]?.origen).find(Boolean) || defecto;
 
+/** Si ya marcaste a mano a qué tiendas va un color y cambias cuántas compras, se respetan esas tiendas: la cantidad
+ *  nueva se reparte entre ellas en la misma proporción (nunca aparece una tienda que no marcaste).
+ *  null = no había reparto a mano (se usa el sugerido). */
+export function ajustarReparto(reparto: Record<string, number> | null | undefined, n: number): Record<string, number> | null {
+  if (!reparto) return null;
+  const ids = Object.keys(reparto).filter(k => reparto[k] > 0);
+  if (!ids.length || n <= 0) return null;
+  const out = Object.fromEntries(Object.entries(repartirEntero(n, ids.map(k => reparto[k]), ids)).filter(([, q]) => q > 0));
+  return Object.keys(out).length ? out : null;
+}
+
+/** Las tiendas que tocaste en «Enviar» siguen valiendo mientras haya reparto a mano. */
+const conTocadas = (l: LineaPedido, antes: LineaPedido | undefined): LineaPedido => ({ ...l, tocadas: l.reparto ? antes?.tocadas ?? null : null });
+
 /** Reparte un total entre los colores según lo que vende cada uno. */
 export function conTotal(ctx: Contexto, g: Modelo, n: number, L: Lineas, defecto: string): Lineas {
   n = Math.max(0, Math.round(n || 0));
@@ -39,14 +53,14 @@ export function conTotal(ctx: Contexto, g: Modelo, n: number, L: Lineas, defecto
   const out = { ...L };
   for (const v of g.variantes) {
     const q = rep[v.codigo] || 0;
-    if (q > 0) out[v.codigo] = { codigo: v.codigo, cantidad: q, origen, reparto: null, disponible: L[v.codigo]?.disponible ?? null }; else delete out[v.codigo];
+    if (q > 0) out[v.codigo] = conTocadas({ codigo: v.codigo, cantidad: q, origen, reparto: ajustarReparto(L[v.codigo]?.reparto, q), disponible: L[v.codigo]?.disponible ?? null }, L[v.codigo]); else delete out[v.codigo];
   }
   return out;
 }
 export function conVariante(g: Modelo, codigo: string, n: number, L: Lineas, defecto: string): Lineas {
   n = Math.max(0, Math.round(n || 0));
   const out = { ...L };
-  if (n > 0) out[codigo] = { codigo, cantidad: n, origen: origenModelo(g, L, defecto), reparto: null, disponible: L[codigo]?.disponible ?? null }; else delete out[codigo];
+  if (n > 0) out[codigo] = conTocadas({ codigo, cantidad: n, origen: origenModelo(g, L, defecto), reparto: ajustarReparto(L[codigo]?.reparto, n), disponible: L[codigo]?.disponible ?? null }, L[codigo]); else delete out[codigo];
   return out;
 }
 export function conDisponible(codigo: string, valor: string, L: Lineas): Lineas {
@@ -89,7 +103,9 @@ export function conEnvio(ctx: Contexto, g: Modelo, codigo: string, tiendaIdx: nu
   const cantidad = Object.values(reparto).reduce((a, b) => a + b, 0);
   const out = { ...L };
   if (!cantidad) { delete out[codigo]; return out; }
-  out[codigo] = { codigo, cantidad, origen: L[codigo]?.origen || origenModelo(g, L, defecto), reparto, disponible: L[codigo]?.disponible ?? null };
+  // esta tienda la decidiste tú: cuenta para el reparto aprendido (las demás siguen con lo sugerido y no cuentan)
+  const tocadas = [...new Set([...(L[codigo]?.reparto ? L[codigo]?.tocadas ?? [] : []), String(ctx.tiendas[tiendaIdx].id)])];
+  out[codigo] = { codigo, cantidad, origen: L[codigo]?.origen || origenModelo(g, L, defecto), reparto, disponible: L[codigo]?.disponible ?? null, tocadas };
   return out;
 }
-export const sinRepartoManual = (codigo: string, L: Lineas): Lineas => L[codigo] ? { ...L, [codigo]: { ...L[codigo], reparto: null } } : L;
+export const sinRepartoManual = (codigo: string, L: Lineas): Lineas => L[codigo] ? { ...L, [codigo]: { ...L[codigo], reparto: null, tocadas: null } } : L;

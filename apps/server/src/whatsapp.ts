@@ -1,11 +1,13 @@
 /* WhatsApp Web en «Comparativa de precios» (la misma técnica del proyecto wa-fotos).
    - Corre dentro de esta app, en la PC servidor, con el Chrome o Edge que ya tiene (sin ventana). Una sola conexión
      para toda la app; la sesión vinculada queda en data/whatsapp y al reiniciar se reconecta sola, sin QR.
-   - Solo LEE: busca en los chats de los números agregados las fotos de los últimos días y las guarda para que se lean
-     con el lector de fotos y se revisen como siempre. Nunca envía mensajes.
+   - Solo LEE. Trae TODAS las fotos de los números agregados (sin palabra clave ni texto obligatorio):
+       · mientras está conectada, cada foto que llega de esos números se guarda al momento;
+       · «Buscar imágenes» revisa además los chats de los últimos días (lo que llegó con la app apagada).
+     Después se leen con el lector de fotos y se revisan como siempre. Nunca envía mensajes.
    - WhatsApp no permite oficialmente automatizar WhatsApp Web: podría desvincular o bloquear el número. */
 import { createHash } from 'node:crypto';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import QRCode from 'qrcode';
 import type { Client, Message } from 'whatsapp-web.js';
@@ -17,11 +19,22 @@ const MAX_FOTO = 15 * 1024 * 1024;
 const err = (msg: string, code = 400) => Object.assign(new Error(msg), { statusCode: code });
 
 export type EstadoWa = 'apagado' | 'iniciando' | 'qr' | 'conectado';
-const st: { estado: EstadoWa; qr: string | null; numero: string | null; nombre: string | null; error: string | null; desde: string | null } =
-  { estado: 'apagado', qr: null, numero: null, nombre: null, error: null, desde: null };
+/** paso/carga: para la pantalla de carga mientras conecta (abriendo WhatsApp Web → vinculado → cargando chats con %). */
+type Paso = 'abriendo' | 'vinculado' | 'cargando' | null;
+const st: { estado: EstadoWa; qr: string | null; numero: string | null; nombre: string | null; error: string | null; desde: string | null; paso: Paso; carga: number | null; conSesion: boolean; qrHasta: string | null } =
+  { estado: 'apagado', qr: null, numero: null, nombre: null, error: null, desde: null, paso: null, carga: null, conSesion: false, qrHasta: null };
+/** Tiempo para escanear el código (cuenta desde que sale el primero; el código se renueva solo mientras tanto). */
+const TIEMPO_QR = 10 * 60_000;
+let limiteQr: ReturnType<typeof setTimeout> | null = null;
+const sinLimiteQr = () => { if (limiteQr) clearTimeout(limiteQr); limiteQr = null; st.qrHasta = null; };
 let cliente: Client | null = null;
+let base: Db | null = null;
 let buscando = false;
 let ultimaBusqueda: { cuando: string; nuevas: number; errores: string[] } | null = null;
+/** Imágenes repetidas que llegaron (las últimas 30, en memoria): la página avisa de cada una nueva. */
+export interface Repetida { n: number; cuando: string; numero: string; fecha: string; igualA: 'pendiente' | 'leida'; fechaOriginal: string }
+const repetidas: Repetida[] = [];
+let nRepetidas = 0;
 
 /** Chrome o Edge de esta PC (WHATSAPP_NAVEGADOR o NAVEGADOR_RUTA para elegir otro). */
 function navegador(): string {
@@ -38,41 +51,60 @@ function navegador(): string {
   return r;
 }
 
-export const haySesion = () => existsSync(join(SESION, 'session'));
+/** Hay sesión solo si alguna vez llegó a conectarse (se anota al conectar). La carpeta de WhatsApp sola no basta:
+    se crea apenas arranca, aunque nunca se haya escaneado el código. */
+const MARCA = join(SESION, 'vinculado.txt');
+export const haySesion = () => existsSync(MARCA);
+const marcar = (numero: string | null) => { try { mkdirSync(SESION, { recursive: true }); writeFileSync(MARCA, numero ?? ''); } catch { /* no es grave: solo no entra sola al reiniciar */ } };
+const desmarcar = () => { try { rmSync(MARCA, { force: true }); } catch { /* ya no estaba */ } };
 export function estado(conQr: boolean) {
-  return { ...st, qr: conQr ? st.qr : null, buscando, ultimaBusqueda, haySesion: haySesion() };
+  return { ...st, qr: conQr ? st.qr : null, buscando, ultimaBusqueda, haySesion: haySesion(), repetidas };
 }
 
 function apagado(error: string | null) {
-  Object.assign(st, { estado: 'apagado', qr: null, numero: null, nombre: null, desde: null, error });
+  sinLimiteQr();
+  Object.assign(st, { estado: 'apagado', qr: null, numero: null, nombre: null, desde: null, error, paso: null, carga: null });
   const c = cliente; cliente = null;
   if (c) c.destroy().catch(() => {});
 }
 
 /** Abre WhatsApp Web. Si ya hay sesión vinculada entra solo; si no, deja el QR en el estado. */
-export async function conectar(log: (t: string) => void = () => {}) {
+export async function conectar(db: Db, log: (t: string) => void = () => {}) {
+  base = db;
   if (cliente) return estado(true);
   const ruta = navegador();
   const m = await import('whatsapp-web.js');
   const W = (m.default ?? m) as typeof import('whatsapp-web.js');
-  Object.assign(st, { estado: 'iniciando', qr: null, error: null });
+  Object.assign(st, { estado: 'iniciando', qr: null, error: null, paso: 'abriendo', carga: null, conSesion: haySesion() });   // antes de que WhatsApp cree la carpeta
   const c = new W.Client({
     authStrategy: new W.LocalAuth({ dataPath: SESION }),
-    qrMaxRetries: 8,
+    qrMaxRetries: 0,                                                     // sin límite de renovaciones: el límite es TIEMPO_QR
     puppeteer: { headless: true, executablePath: ruta, args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'] },
   });
   cliente = c;
-  c.on('qr', async (qr: string) => { if (cliente !== c) return; st.qr = await QRCode.toDataURL(qr, { margin: 1, width: 280 }); st.estado = 'qr'; });
-  c.on('authenticated', () => { if (cliente === c) { st.qr = null; st.estado = 'iniciando'; } });
-  c.on('auth_failure', (msg: string) => { if (cliente === c) { log('WhatsApp: falló la vinculación: ' + msg); apagado('No se pudo vincular: ' + msg + '. Vuelve a conectar.'); } });
+  c.on('qr', async (qr: string) => {
+    if (cliente !== c) return;
+    if (!limiteQr) {
+      st.qrHasta = new Date(Date.now() + TIEMPO_QR).toISOString();
+      limiteQr = setTimeout(() => { if (cliente === c && st.estado === 'qr') { log('WhatsApp: nadie escaneó el código en 10 minutos'); apagado('Se acabó el tiempo para escanear el código (10 minutos). Pulsa «Reintentar» y escanéalo.'); } }, TIEMPO_QR);
+    }
+    st.qr = await QRCode.toDataURL(qr, { margin: 1, width: 280 }); st.estado = 'qr';
+  });
+  c.on('authenticated', () => { if (cliente !== c) return; sinLimiteQr(); Object.assign(st, { qr: null, estado: 'iniciando', paso: 'vinculado' }); });
+  c.on('loading_screen', (porc: number | string) => { if (cliente === c) Object.assign(st, { estado: 'iniciando', paso: 'cargando', carga: Math.max(0, Math.min(100, Number(porc) || 0)) }); });
+  c.on('auth_failure', (msg: string) => { if (cliente === c) { desmarcar(); log('WhatsApp: falló la vinculación: ' + msg); apagado('No se pudo vincular: ' + msg + '. Vuelve a conectar.'); } });
   c.on('ready', () => {
     if (cliente !== c) return;
-    Object.assign(st, { estado: 'conectado', qr: null, error: null, desde: new Date().toISOString(), numero: c.info?.wid?.user ?? null, nombre: c.info?.pushname ?? null });
+    Object.assign(st, { estado: 'conectado', qr: null, error: null, paso: null, carga: null, desde: new Date().toISOString(), numero: c.info?.wid?.user ?? null, nombre: c.info?.pushname ?? null });
+    marcar(st.numero);
     log('WhatsApp conectado como ' + st.numero);
   });
+  // cada foto que llega de un número agregado se guarda al momento (no hace falta que traiga texto)
+  c.on('message', (m: Message) => { if (cliente === c && base) recibir(c, base, m, log).catch(e => log('WhatsApp: no se guardó una foto: ' + (e as Error).message)); });
   c.on('disconnected', (motivo: string) => {
     if (cliente !== c) return;
     log('WhatsApp desconectado: ' + motivo);
+    if (/logout/i.test(String(motivo))) desmarcar();                    // se desvinculó desde el teléfono
     apagado(/max qrcode retries/i.test(String(motivo)) ? 'Se acabó el tiempo para escanear el código. Vuelve a pulsar «Conectar».'
       : /logout/i.test(String(motivo)) ? 'Se cerró la sesión desde el teléfono. Vuelve a conectar para vincularlo.' : 'Se desconectó: ' + motivo);
   });
@@ -81,9 +113,9 @@ export async function conectar(log: (t: string) => void = () => {}) {
 }
 
 /** Al arrancar el servidor: si quedó vinculado, se reconecta solo. */
-export function arrancarSiHaySesion(log: (t: string) => void) {
+export function arrancarSiHaySesion(db: Db, log: (t: string) => void) {
   if (!haySesion()) return;
-  conectar(log).catch(e => { log('WhatsApp: ' + (e as Error).message); st.error = (e as Error).message; });
+  conectar(db, log).catch(e => { log('WhatsApp: ' + (e as Error).message); st.error = (e as Error).message; });
 }
 
 /** Desvincula este dispositivo del WhatsApp y borra la sesión guardada. */
@@ -142,11 +174,12 @@ export async function quitarNumero(db: Db, id: number) {
 }
 
 /* ---------------- fotos ---------------- */
-export interface FotoWa { id: number; numero: string; quien: string; fuenteId: number | null; suplidor: string | null; fecha: string; texto: string; estado: 'nueva' | 'leida' | 'descartada'; listaId: number | null }
+export interface FotoWa { id: number; numero: string; quien: string; fuenteId: number | null; suplidor: string | null; fecha: string; texto: string; estado: 'nueva' | 'leida' | 'descartada'; listaId: number | null; yaLeida: string | null }
 
 /** Las nuevas y las leídas de la última semana (para ver qué se hizo). */
 export const fotos = (db: Db) => db.q<FotoWa>(`select w.id, w.numero, coalesce(n.nombre, '') as quien, n.fuente_id as "fuenteId", f.nombre as suplidor,
-    w.fecha, w.texto, w.estado, w.lista_id as "listaId"
+    w.fecha, w.texto, w.estado, w.lista_id as "listaId",
+    case when w.estado = 'nueva' then (select max(x.fecha) from whatsapp_fotos x where x.huella = w.huella and x.estado = 'leida' and x.id <> w.id) end as "yaLeida"
   from whatsapp_fotos w left join whatsapp_numeros n on n.numero = w.numero left join precio_fuentes f on f.id = n.fuente_id
   where w.estado = 'nueva' or (w.estado = 'leida' and w.creado > now() - interval '7 days')
   order by (w.estado = 'nueva') desc, w.fecha desc limit 100`);
@@ -171,6 +204,48 @@ export async function marcarLeida(db: Db, id: number, listaId: number) {
 const esFoto = (m: Message) => m.hasMedia && !m.fromMe && (m.type === 'image'
   || (m.type === 'document' && /^image\//.test(String((m as unknown as { _data?: { mimetype?: string } })._data?.mimetype ?? ''))));
 
+/** Guarda una foto (si no se trajo antes). Si la misma imagen ya está pendiente de leer, no se pone dos veces;
+    si ya se leyó antes, sale igual (avisando que es la misma). */
+export async function guardarFoto(db: Db, m: Message, numero: string): Promise<'nueva' | 'repetida' | 'ya' | 'fallo'> {
+  const id = m.id?._serialized;
+  if (!id) return 'ya';
+  if ((await db.q('select 1 from whatsapp_fotos where mensaje_id = $1', [id])).length) return 'ya';
+  const media = await m.downloadMedia().catch(() => undefined);
+  if (!media?.data) return 'fallo';
+  const datos = Buffer.from(media.data, 'base64');
+  if (datos.length > MAX_FOTO) return 'ya';
+  const huella = createHash('md5').update(datos).digest('hex');
+  const [igual] = await db.q<{ estado: 'nueva' | 'leida'; fecha: string }>(`select estado, fecha from whatsapp_fotos where huella = $1 and estado in ('nueva', 'leida')
+    order by (estado = 'nueva') desc, fecha desc limit 1`, [huella]);
+  const repetida = igual?.estado === 'nueva';                             // ya está esperando para leer: no se pone dos veces
+  const fecha = new Date(m.timestamp * 1000).toISOString();
+  const r = await db.q(`insert into whatsapp_fotos (mensaje_id, numero, fecha, texto, foto, foto_tipo, huella, estado) values ($1,$2,$3,$4,$5,$6,$7,$8)
+    on conflict (mensaje_id) do nothing returning id`,
+    [id, numero, fecha, String(m.body ?? '').slice(0, 500), repetida ? null : datos, media.mimetype, huella, repetida ? 'descartada' : 'nueva']);
+  if (!r.length) return 'ya';
+  if (igual) {                                                            // misma imagen que una pendiente o ya leída: se avisa
+    repetidas.push({ n: ++nRepetidas, cuando: new Date().toISOString(), numero, fecha, igualA: repetida ? 'pendiente' : 'leida', fechaOriginal: new Date(igual.fecha).toISOString() });
+    if (repetidas.length > 30) repetidas.shift();
+  }
+  return repetida ? 'repetida' : 'nueva';
+}
+
+/** Una foto que acaba de llegar: si es de un número agregado (chat privado), se guarda. */
+async function recibir(c: Client, db: Db, m: Message, log: (t: string) => void) {
+  if (!esFoto(m) || String(m.from).endsWith('@g.us')) return;
+  let numero = String(m.from).replace(/@.*/, '').replace(/\D/g, '');
+  if (String(m.from).endsWith('@lid')) {                                  // contactos con id interno: se busca su teléfono
+    const contacto = await m.getContact().catch(() => null);
+    const pn = contacto?.number || (await c.getContactLidAndPhone([String(m.from)]).catch(() => []))[0]?.pn;
+    numero = String(pn ?? '').replace(/@.*/, '').replace(/\D/g, '');
+  }
+  if (!numero) return;
+  const [n] = await db.q<{ numero: string }>('select numero from whatsapp_numeros where numero = $1 or right(numero, 10) = right($1, 10) limit 1', [numero]);
+  if (!n) return;
+  const r = await guardarFoto(db, m, n.numero);
+  if (r === 'nueva' || r === 'repetida') log(`WhatsApp: llegó una foto ${r === 'nueva' ? 'nueva' : 'repetida (ya estaba pendiente)'} de ${n.numero}`);
+}
+
 /** Trae las fotos nuevas de los últimos `dias` días de cada número agregado. */
 export async function buscar(db: Db, dias: number, log: (t: string) => void = () => {}) {
   if (!cliente || st.estado !== 'conectado') throw err('WhatsApp no está conectado.', 409);
@@ -181,7 +256,7 @@ export async function buscar(db: Db, dias: number, log: (t: string) => void = ()
   const desde = Date.now() - d * 86400000;
   const c = cliente;
   buscando = true;
-  let nuevas = 0, revisados = 0;
+  let nuevas = 0, revisados = 0, repetidasAhora = 0;
   const errores: string[] = [];
   try {
     const vistos = new Set((await db.q<{ mensaje_id: string }>('select mensaje_id from whatsapp_fotos where fecha > $1', [new Date(desde - 86400000).toISOString()])).map(x => x.mensaje_id));
@@ -192,27 +267,22 @@ export async function buscar(db: Db, dias: number, log: (t: string) => void = ()
         if (!wid) { errores.push(`${quien}: el número no tiene WhatsApp.`); continue; }
         const chat = await c.getChatById(wid._serialized).catch(() => null);
         if (!chat) continue;                                              // nunca te ha escrito
+        await chat.syncHistory().catch(() => false);                      // que WhatsApp cargue el historial del chat (recién vinculado no lo tiene todo)
         const msgs = await chat.fetchMessages({ limit: Math.min(60 + d * 25, 400) });
         revisados++;
         for (const m of msgs) {
           const id = m.id?._serialized;
           if (!id || vistos.has(id) || m.timestamp * 1000 < desde || !esFoto(m)) continue;
-          const media = await m.downloadMedia().catch(() => undefined);
-          if (!media?.data) { errores.push(`${quien}: una foto no se pudo bajar (se intenta en la próxima búsqueda).`); continue; }
-          const datos = Buffer.from(media.data, 'base64');
+          const r = await guardarFoto(db, m, n.numero);
+          if (r === 'fallo') { errores.push(`${quien}: una foto no se pudo bajar (se intenta en la próxima búsqueda).`); continue; }
           vistos.add(id);
-          if (datos.length > MAX_FOTO) continue;
-          const huella = createHash('md5').update(datos).digest('hex');
-          const repetida = (await db.q('select 1 from whatsapp_fotos where huella = $1 limit 1', [huella])).length > 0;
-          await db.q(`insert into whatsapp_fotos (mensaje_id, numero, fecha, texto, foto, foto_tipo, huella, estado) values ($1,$2,$3,$4,$5,$6,$7,$8)
-            on conflict (mensaje_id) do nothing`,
-            [id, n.numero, new Date(m.timestamp * 1000).toISOString(), String(m.body ?? '').slice(0, 500), repetida ? null : datos, media.mimetype, huella, repetida ? 'descartada' : 'nueva']);
-          if (!repetida) nuevas++;
+          if (r === 'nueva') nuevas++;
+          if (r === 'repetida') repetidasAhora++;
         }
       } catch (e) { errores.push(`${quien}: ${(e as Error).message.split('\n')[0]}`); }
     }
   } finally { buscando = false; }
   ultimaBusqueda = { cuando: new Date().toISOString(), nuevas, errores };
-  log(`WhatsApp: búsqueda de ${d} días en ${lista.length} números → ${nuevas} fotos nuevas${errores.length ? `, ${errores.length} avisos` : ''}`);
-  return { nuevas, revisados, numeros: lista.length, dias: d, errores };
+  log(`WhatsApp: búsqueda de ${d} días en ${lista.length} números → ${nuevas} fotos nuevas${repetidasAhora ? `, ${repetidasAhora} repetidas` : ''}${errores.length ? `, ${errores.length} avisos` : ''}`);
+  return { nuevas, repetidas: repetidasAhora, revisados, numeros: lista.length, dias: d, errores };
 }

@@ -4,7 +4,8 @@
  *     npm run publicar -- --sin-subir → solo paquete e instalador (para probar)
  *
  * - Solo entra lo de GESTIONADOS (nunca data\, respaldos\, .env ni node_modules). Si aparece algo que no debe viajar, se detiene.
- * - El paquete no va cifrado: lo protege el repositorio privado. El instalador y el panel lo bajan con un token de GitHub.
+ * - El instalador lleva el paquete dentro (no pide clave ni token): quien tenga InstalarAsistente.exe puede instalar el programa.
+ *   El paquete también se sube a la rama `update`, para «Actualizar» en las PC con acceso a GitHub.
  * - Para subir: hay que estar en la rama `update` y con todo el código ya guardado en git (el paquete debe ser ese código).
  * Basado en herramientas\publicar.py del proyecto de Luis. */
 import { execFileSync } from 'node:child_process';
@@ -99,8 +100,8 @@ try {
 if (readFileSync(PAQUETE).subarray(0, 2).toString() !== 'PK') throw new Error('Detenido: el paquete no salió como .zip.');
 
 paso('Compilando el instalador…');
-compilar(INSTALAR, 'Asistente.ProgramaInstalador', ['Comun.cs', 'Panel.cs', 'Instalador.cs']);
-console.log(`Instalador: ${relative(RAIZ, INSTALAR).split(sep).join('/')} (baja el programa de GitHub al instalar).`);
+compilar(INSTALAR, 'Asistente.ProgramaInstalador', ['Comun.cs', 'Panel.cs', 'Instalador.cs'], [`/resource:${PAQUETE},Asistente.paquete`]);
+console.log(`Instalador: ${relative(RAIZ, INSTALAR).split(sep).join('/')} (${(statSync(INSTALAR).size / 1e6).toFixed(1)} MB, trae la versión ${version} dentro; no pide clave).`);
 
 if (sinSubir) { console.log('\nNo se subió nada (--sin-subir).'); process.exit(0); }
 
@@ -111,6 +112,6 @@ if (pendientes.length) throw new Error('Hay cambios sin guardar en git: haz comm
 mkdirSync(join(RAIZ, 'paquete'), { recursive: true });
 cpSync(PAQUETE, join(RAIZ, 'paquete', 'asistente.pkg'));
 git('add', 'paquete/asistente.pkg');
-execFileSync('git', ['commit', '-q', '-m', `Paquete ${version}\n\nLo instala el botón «Actualizar» del panel.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`], { cwd: RAIZ, stdio: 'inherit' });
+execFileSync('git', ['commit', '-q', '-m', `Paquete ${version}\n\nLo instala el botón «Actualizar» del panel (o el InstalarAsistente.exe nuevo).\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`], { cwd: RAIZ, stdio: 'inherit' });
 correr('git', ['push', 'origin', RAMA], { cwd: RAIZ });
 console.log(`\nLISTO. Rama ${RAMA}, versión ${version}. Las PC instaladas lo reciben con «Actualizar».`);

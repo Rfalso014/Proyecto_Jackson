@@ -122,18 +122,22 @@ export async function importarVentas(db: Db, datos: Uint8Array) {
   return { ...Object.fromEntries(MODS.map(m => [m, { meses: v.meses[m].length, unidades: v.meses[m].reduce((a, x) => a + x.unidades, 0) }])), tiendasDesconocidas: [...desconocidas].sort() };
 }
 
-/* ---------------- lo que se aprende al enviar un pedido ---------------- */
-/** Repartos cambiados a mano en un pedido: lo vendido y la existencia de cada tienda salen de la carga en uso. */
-export async function aprenderDePedido(db: Db, modulo: Modulo, pedidoId: number, lineas: { codigo: string; reparto: Record<string, number> }[],
+/* ---------------- lo que se aprende del pedido en curso ---------------- */
+/** Lo que la persona escribió a mano en «Enviar». Se llama cada vez que se guarda el pedido: lo de ese pedido se reemplaza.
+ *  - Solo cuentan las tiendas que tocó (`tocadas`): las que siguen con el reparto sugerido o en 0 sin tocar no las aceptó.
+ *  - Un color donde todo lo tocado quedó en 0 no cuenta como distribución.
+ *  Lo vendido y la existencia de cada tienda salen de la carga en uso. */
+export async function aprenderDePedido(db: Db, modulo: Modulo, pedidoId: number, lineas: { codigo: string; reparto: Record<string, number> | null; tocadas?: string[] | null }[],
   an: { tiendas: Tienda[]; modelos: { variantes: { codigo: string; nombre: string; s: [number, number][] }[] }[] }) {
   const arts: ArticuloDistribuido<number>[] = [];
   for (const l of lineas) {
+    const tocadas = new Set(l.reparto ? l.tocadas ?? [] : []); if (!tocadas.size) continue;
     const x = an.modelos.flatMap(g => g.variantes).find(v => v.codigo === l.codigo); if (!x) continue;
-    const t = an.tiendas.flatMap((ti, i) => ti.activa && !ti.especial && ti.zona !== 'Almacén'
-      ? [{ tienda: ti.id, v: Math.max(0, x.s[i]?.[0] ?? 0), e: x.s[i]?.[1] ?? 0, q: Math.max(0, Number(l.reparto[String(ti.id)]) || 0) }] : []);
+    const t = an.tiendas.flatMap((ti, i) => ti.activa && !ti.especial && ti.zona !== 'Almacén' && tocadas.has(String(ti.id))
+      ? [{ tienda: ti.id, v: Math.max(0, x.s[i]?.[0] ?? 0), e: x.s[i]?.[1] ?? 0, q: Math.max(0, Number(l.reparto![String(ti.id)]) || 0) }] : []);
     if (t.some(e => e.q > 0)) arts.push({ codigo: l.codigo, nombre: x.nombre, t });
   }
-  if (!arts.length) return 0;
+  // guardarHabitos borra lo anterior de este pedido: si ya no queda nada tuyo, se olvida
   await db.tx(q => guardarHabitos(q, 'app', `pedido ${pedidoId}`, new Date().toISOString().slice(0, 10), modulo, resumirHabitos(arts)));
   return arts.length;
 }

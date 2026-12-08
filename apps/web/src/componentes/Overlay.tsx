@@ -9,6 +9,7 @@ import { conDisponible, conEnvio, conOrigenVariante, conTotal, conVariante, falt
 import { SelectorOrigen } from './Compra.tsx';
 import { preciosDeModelo, rd } from './Precios.tsx';
 import { Ayuda, BadgePrio, ChipEstado, Ico } from './ui.tsx';
+import { useVencimientosLuis } from './PorVencerLuis.tsx';
 
 // el mapa (MapLibre) se descarga la primera vez que se abre un traslado, no al abrir la web
 const MapaRuta = lazy(() => import('./MapaRuta.tsx').then(m => ({ default: m.MapaRuta })));
@@ -59,7 +60,7 @@ function Contador({ valor, onCambio, etiqueta, tam = 'xs' }: { valor: number; on
     <div className="join editable">
       <button className={`btn btn-${tam} join-item`} onClick={() => onCambio(Math.max(0, valor - 1))} aria-label={`Menos: ${etiqueta}`}>−</button>
       <input type="number" min={0} className={`input input-${tam} join-item ${tam === 'sm' ? 'w-16' : 'w-14'} text-center font-bold num sin-flechas ${valor ? 'input-primary' : ''}`}
-        placeholder="0" value={valor || ''} aria-label={etiqueta} onChange={e => onCambio(Math.max(0, Math.round(Number(e.target.value) || 0)))} />
+        placeholder="0" value={valor || ''} aria-label={etiqueta} onFocus={e => e.target.select()} onChange={e => onCambio(Math.max(0, Math.round(Number(e.target.value) || 0)))} />
       <button className={`btn btn-${tam} join-item`} onClick={() => onCambio(valor + 1)} aria-label={`Más: ${etiqueta}`}>+</button>
     </div>
   );
@@ -72,6 +73,9 @@ function Cabecera({ g, onCerrar }: { g: Modelo; onCerrar: () => void }) {
   const cg = useMemo(() => calcModelo(ctx, g), [ctx, g]);
   const sc = useMemo(() => sugColores(ctx, g), [ctx, g]);
   const t = totalModelo(g, lineas), defecto = origenPorDefecto(modulo);
+  // vencidos y por vencer de todos los colores (reporte de consignación de Luis): solo se muestra si hay
+  const venc = useVencimientosLuis();
+  const vencTodos = g.variantes.map(v => venc.porCodigo.get(String(v.codigo).trim())).reduce((s, x) => s + (x ? x.vencidos + x.porVencer : 0), 0);
   const descontinuar = async () => {
     try { for (const v of g.variantes) await api.descontinuar(modulo, v.codigo, !g.descontinuado); await qc.invalidateQueries({ queryKey: ['analisis'] }); aviso(g.descontinuado ? 'Ya no está descontinuado' : 'Marcado como descontinuado: no se sugerirá comprar', 'success'); }
     catch (e) { aviso((e as Error).message, 'error'); }
@@ -115,6 +119,7 @@ function Cabecera({ g, onCerrar }: { g: Modelo; onCerrar: () => void }) {
         <div className="ml-auto flex items-end gap-5 text-right">
           <div><div className="text-[11px] opacity-60">Vendió en total</div><div className="text-lg font-bold num">{fmt(cg.v)}</div></div>
           <div><div className="text-[11px] opacity-60">Tiene en total</div><div className="text-lg font-bold num">{fmt(cg.e)}</div></div>
+          {vencTodos > 0 && <div title="Equipos vencidos y por vencer en las tiendas, según el reporte de consignación de Luis"><div className="text-[11px] opacity-60">Por vencer en tiendas</div><div className="text-lg font-bold num text-error">{fmt(vencTodos)}</div></div>}
           <div><div className="text-[11px] opacity-60">Total a comprar</div><div className={`text-2xl font-extrabold num ${t ? 'text-primary' : 'opacity-40'}`}>{t}</div></div>
         </div>
         {cg.sugerido > 0 && !t && <button className="btn btn-sm btn-outline btn-primary editable" onClick={() => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, cg.sugerido, L, defecto)); }}>Usar sugerido ({cg.sugerido})</button>}
@@ -172,6 +177,14 @@ function SeccionRepartir({ g }: { g: Modelo }) {
   const repTodos = g.variantes.map(y => repartoDe(ctx, g, y.codigo, lineas));
   const tvAll = filas.reduce((a, x) => a + cTodos.porTienda[x.i].v, 0), teAll = filas.reduce((a, x) => a + cTodos.porTienda[x.i].e, 0);
   const tqAll = filas.reduce((a, x) => a + repTodos.reduce((s, rr) => s + (rr[x.i] || 0), 0), 0);
+  // traslados de este color (los de «Sugerencias de traslado»): a cada tienda le dice de dónde le llega o a dónde sale
+  const movs = useMemo(() => trasladosModelo(ctx, g).filter(m => m.q > 0), [ctx, g]);
+  const movsColor = movs.filter(m => m.codigo === v.codigo);
+  // equipos de este color vencidos o por vencer en cada tienda (reporte de consignación de Luis; solo se mira, no se envía nada)
+  const venc = useVencimientosLuis();
+  const vz = venc.porCodigo.get(String(v.codigo).trim());
+  const vzDe = (t: Tienda) => vz?.tiendas.find(x => x.tienda.toUpperCase() === t.erp.toUpperCase());
+  const conVenc = !!vz;
 
   return (<>
     <div className="flex items-center gap-3 flex-wrap">
@@ -181,22 +194,33 @@ function SeccionRepartir({ g }: { g: Modelo }) {
       <div className={`text-sm rounded-field px-3 py-1.5 ${!q ? 'bg-base-200' : rep === q ? 'bg-success/15' : 'bg-warning/15'}`}>
         {q ? <>Compras <b>{q}</b> · repartidas <b>{rep}</b>{rep === q && <> · <span className="text-success font-semibold">✓ cuadra</span></>}</>
           : <>Escribe en “Enviar” cuántas van a cada tienda: el total a comprar se suma solo.</>}</div>
-      {lineas[v.codigo]?.reparto ? <button className="btn btn-ghost btn-xs border border-base-300 editable" onClick={() => setLineas(L => sinRepartoManual(v.codigo, L))}>Volver al reparto sugerido</button>
+      {lineas[v.codigo]?.reparto ? <><span className="badge badge-primary badge-soft badge-sm" title="Si cambias «Comprar», se reparte entre estas mismas tiendas">reparto tuyo</span>
+        <button className="btn btn-ghost btn-xs border border-base-300 editable" onClick={() => setLineas(L => sinRepartoManual(v.codigo, L))}>Volver al reparto sugerido</button></>
         : q > 0 && <span className="badge badge-ghost badge-sm">reparto sugerido</span>}
       <div className="ml-auto flex flex-wrap gap-1.5">{FILTROS.map(([k, txt, f]) => { const n = todas.filter(x => f(x.estado, r[x.i] || 0)).length; return (
         <button key={k} onClick={() => setFiltro(k)} disabled={k !== 'todas' && !n} className={`btn btn-xs rounded-full ${filtro === k ? 'btn-primary' : 'btn-ghost border border-base-300'}`}>
           {txt} <span className="opacity-70 num">{n}</span></button>); })}</div>
     </div>
+    {vz && <div role="alert" className="alert alert-soft alert-error mt-3 text-sm py-2">
+      <Ico n="clock" className="w-4 h-4" />
+      <span><b>{vz.vencidos ? `${vz.vencidos} ${vz.vencidos === 1 ? 'vencido' : 'vencidos'}` : ''}{vz.vencidos && vz.porVencer ? ' y ' : ''}{vz.porVencer ? `${vz.porVencer} por vencer` : ''}</b> en {vz.tiendas.length} {vz.tiendas.length === 1 ? 'tienda' : 'tiendas'}{multi ? ` (${v.color})` : ''}, según el reporte de consignación de Luis{venc.fechaReporte ? ` del ${new Date(venc.fechaReporte).toLocaleDateString('es-DO', { day: 'numeric', month: 'short' })}` : ''}. Mira la columna «Por vencer» antes de enviar más.</span>
+    </div>}
     {!filas.length ? <div className="text-sm opacity-60 py-8 text-center">Ninguna tienda en este estado.</div> :
     <table className="table mt-3">
-      <thead><tr><th>Tienda</th><th>Ciudad</th><th className="text-right">Vendió</th><th className="text-right">Tiene</th><th className="text-right"><Ayuda k="dias">Días de inventario</Ayuda></th><th>Estado</th><th className="text-center w-44"><Ayuda k="enviar" der>Enviar</Ayuda></th></tr></thead>
-      <tbody>{filas.map(x => { const n = r[x.i] || 0; return (
+      <thead><tr><th>Tienda</th><th>Ciudad</th><th className="text-right">Vendió</th><th className="text-right">Tiene</th>{conVenc && <th title="Equipos de este color vencidos o por vencer en la tienda (reporte de consignación de Luis)">Por vencer</th>}<th className="text-right"><Ayuda k="dias">Días de inventario</Ayuda></th><th>Estado</th><th className="text-center w-44"><Ayuda k="enviar" der>Enviar</Ayuda></th></tr></thead>
+      <tbody>{filas.map(x => { const n = r[x.i] || 0, vt = vzDe(x.t); return (
         <tr key={x.i} className={n ? 'bg-primary/5' : ''}>
           <td><div className="font-semibold">{x.t.corto}</div><div className="text-[10px] opacity-60">{x.t.activa ? x.t.zona : 'inactiva'}</div>
-            {n > 0 && motivos?.[x.i] && <div className="text-[10px] text-primary/90 leading-tight max-w-56" title="Por qué el reparto sugerido le manda esto">{motivos[x.i].motivo}</div>}</td>
+            {n > 0 && motivos?.[x.i] && <div className="text-[10px] text-primary/90 leading-tight max-w-56" title="Por qué el reparto sugerido le manda esto">{motivos[x.i].motivo}</div>}
+            {movsColor.filter(m => m.a === x.i).map(m => <div key={'a' + m.de} className="text-[10px] text-info leading-tight" title="Traslado (Sugerencias de traslado)">↓ llegan {m.q} de {ctx.tiendas[m.de].corto}</div>)}
+            {movsColor.filter(m => m.de === x.i).map(m => <div key={'d' + m.a} className="text-[10px] text-warning leading-tight" title="Traslado (Sugerencias de traslado)">↑ salen {m.q} a {ctx.tiendas[m.a].corto}</div>)}</td>
           <td className="text-sm opacity-80">{x.t.ciudad}</td>
           <td className="text-right num">{fmt(x.v)}</td>
           <td className={`text-right num font-semibold ${x.e === 0 && x.v > 0 ? 'text-primary' : ''}`}>{fmt(x.e)}</td>
+          {conVenc && <td>{vt ? <div className="flex flex-wrap gap-1">
+            {vt.vencidos > 0 && <span className="badge badge-sm badge-error whitespace-nowrap">{vt.vencidos} {vt.vencidos === 1 ? 'vencido' : 'vencidos'}</span>}
+            {vt.porVencer > 0 && <span className="badge badge-sm badge-warning whitespace-nowrap">{vt.porVencer} por vencer</span>}</div>
+            : <span className="opacity-30">—</span>}</td>}
           <td className="text-right num opacity-80">{diasInv(x.v, x.e, ctx.dias)}</td>
           <td>{x.estado !== 'vacio' && <ChipEstado e={x.estado} />}</td>
           <td className="text-center">{x.t.activa || x.t.zona === 'Almacén'
@@ -206,19 +230,23 @@ function SeccionRepartir({ g }: { g: Modelo }) {
       <tfoot>
         <tr className="font-bold text-sm border-t-2 border-base-300 bg-base-200/60 text-base-content">
           <td colSpan={2}>Total {multi ? `${v.color} · ` : ''}{filas.length} tiendas</td>
-          <td className="text-right num">{fmt(tv)}</td><td className="text-right num">{fmt(te)}</td><td className="text-right num">{diasInv(tv, te, ctx.dias)}</td><td />
+          <td className="text-right num">{fmt(tv)}</td><td className="text-right num">{fmt(te)}</td>
+          {conVenc && <td className="text-xs">{(() => { const a = filas.map(x => vzDe(x.t)), ve = a.reduce((s, y) => s + (y?.vencidos ?? 0), 0), pv = a.reduce((s, y) => s + (y?.porVencer ?? 0), 0);
+            return ve || pv ? <span><span className="text-error">{ve}</span> · <span className="text-warning">{pv}</span></span> : null; })()}</td>}
+          <td className="text-right num">{diasInv(tv, te, ctx.dias)}</td><td />
           <td className="text-center num text-primary text-base">{tq}</td>
         </tr>
         {multi && <tr className="font-semibold text-sm text-base-content/80">
           <td colSpan={2}>Todos los colores</td>
-          <td className="text-right num">{fmt(tvAll)}</td><td className="text-right num">{fmt(teAll)}</td><td className="text-right num">{diasInv(tvAll, teAll, ctx.dias)}</td><td />
+          <td className="text-right num">{fmt(tvAll)}</td><td className="text-right num">{fmt(teAll)}</td>{conVenc && <td />}<td className="text-right num">{diasInv(tvAll, teAll, ctx.dias)}</td><td />
           <td className="text-center num">{tqAll}</td>
         </tr>}
       </tfoot>
     </table>}
     <p className="text-[11px] opacity-60 mt-2">Si escribes en “Comprar”, “Enviar” se llena con el reparto sugerido (quiebre → por quebrarse → las que más venden; lo que sobra queda en el almacén).
       {ctx.perfil && <> Usa lo aprendido de tus distribuciones: a cada tienda le da más o menos según como sueles darle{Object.keys(ctx.perfil.muestra).length ? ', y si sobra manda 1 de muestra a las tiendas donde sueles sembrar' : ''}{ctx.perfil.temporadaTxt ? ` (temporada: ${ctx.perfil.temporadaTxt})` : ''}. Se cambia en Ajustes → Reparto aprendido.</>}
-      {' '}Si escribes directo en “Enviar”, el total a comprar se suma solo, y la app aprende de ese cambio al marcar el pedido como enviado.</p>
+      {' '}Si escribes directo en “Enviar”, el total a comprar se suma solo, y la app aprende de eso al momento: solo de las tiendas donde escribiste (lo que dejas sin tocar o en 0 no cuenta).
+      Si después cambias “Comprar”, la cantidad nueva se reparte solo entre las tiendas que marcaste.</p>
   </>);
 }
 
@@ -248,42 +276,111 @@ function SeccionSugerencias({ g, movs }: { g: Modelo; movs: Traslado[] }) {
     }, 400));
   };
 
+  // cuántas tiene cada tienda (del color del traslado) y con cuántas queda después de TODOS los traslados de ese color
+  const porColor = useMemo(() => new Map(g.variantes.map(y => [y.codigo, calcModelo(ctx, g, y.color).porTienda])), [ctx, g]);
   if (!movs.length) return <div className="py-16 text-center opacity-70"><div className="text-lg font-bold">No hay traslados sugeridos para este modelo</div><div className="text-sm">Ninguna tienda en quiebre tiene de dónde recibir.</div></div>;
   const m = movs[sel] ?? movs[0], total = movs.reduce((s, x) => s + x.q, 0), cambiadas = movs.filter(x => x.q !== x.sugerido);
   const multi = g.variantes.length > 1;
+  const sale = (codigo: string, i: number) => movs.reduce((a, x) => a + (x.codigo === codigo && x.de === i ? x.q : 0), 0);
+  const llega = (codigo: string, i: number) => movs.reduce((a, x) => a + (x.codigo === codigo && x.a === i ? x.q : 0), 0);
+  const tienda = (codigo: string, i: number) => { const t = porColor.get(codigo)![i]; return { ...t, queda: t.e - sale(codigo, i) + llega(codigo, i) }; };
+  const otros = (x: Traslado, i: number) => movs.filter(y => y !== x && y.codigo === x.codigo && (y.de === i || y.a === i) && y.q > 0).length;
 
   return (
-    <div className="grid gap-5" style={{ gridTemplateColumns: 'minmax(0,7fr) minmax(0,5fr)' }}>
-      <div>
-        <div className="flex items-center gap-2 mb-2 flex-wrap">
-          <span className="badge badge-primary">{total} u. · {movs.length} traslados</span>
-          <span className="text-xs opacity-60">Clic en una para ver la dirección y la distancia. Puedes cambiar la cantidad.</span>
-          {cambiadas.length > 0 && <button className="btn btn-ghost btn-xs border border-base-300 ml-auto editable" onClick={() => cambiadas.forEach(x => cambiar(x, null))}>Volver a las cantidades sugeridas</button>}
+    <div className="space-y-6">
+      <div className="grid gap-5" style={{ gridTemplateColumns: 'minmax(0,7fr) minmax(0,4fr)' }}>
+        <div>
+          <div className="flex items-center gap-2 mb-2 flex-wrap">
+            <span className="badge badge-primary">{total} u. · {movs.length} traslados</span>
+            <span className="text-xs opacity-60">Clic en uno para ver la ruta. Cambia la cantidad con − / +.</span>
+            {cambiadas.length > 0 && <button className="btn btn-ghost btn-xs border border-base-300 ml-auto editable" onClick={() => cambiadas.forEach(x => cambiar(x, null))}>Volver a las cantidades sugeridas</button>}
+          </div>
+          <ul className="space-y-2.5">{movs.map((x, k) => (
+            <li key={`${x.codigo}-${x.de}-${x.a}`} onClick={() => setSel(k)}
+              className={`rounded-box border bg-base-100 p-3 cursor-pointer transition-colors duration-150 ${k === sel ? 'border-primary ring-1 ring-primary' : 'border-base-300 hover:border-base-content/30'} ${x.q ? '' : 'opacity-60'}`}>
+              <div className="flex items-center gap-2 text-xs opacity-80 mb-2">
+                <span className="swatch" style={{ background: x.hex }} title={x.color} />
+                <span>{multi ? `${x.color} · ` : ''}sale porque {x.motivo === 'exceso' ? 'le sobra' : 'es ' + x.motivo}</span>
+                <span className="ml-auto num font-semibold" style={{ color: colorTiempo(x.min) }}>{fmtMin(x.min)} · {fmtKm(x.km)}{!x.real && ' (aprox.)'}</span>
+              </div>
+              <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-2.5 items-stretch">
+                <LadoTraslado rol="sale" t={tienda(x.codigo, x.de)} dias={ctx.dias} otros={otros(x, x.de)} />
+                <div className="flex flex-col items-center justify-center gap-1 min-w-28" onClick={e => e.stopPropagation()}>
+                  <span className="text-[10px] uppercase tracking-wider font-bold opacity-60">Envía</span>
+                  <Contador valor={x.q} etiqueta={`Cantidad de ${ctx.tiendas[x.de].corto} a ${ctx.tiendas[x.a].corto}`} onCambio={n => { setSel(k); cambiar(x, n); }} />
+                  <span className="text-primary text-xl leading-none" aria-hidden="true">⟶</span>
+                  <span className="text-[10px] opacity-60">{x.q !== x.sugerido ? `sugerido ${x.sugerido}` : 'unidades'}</span>
+                </div>
+                <LadoTraslado rol="llega" t={tienda(x.codigo, x.a)} dias={ctx.dias} otros={otros(x, x.a)} />
+              </div>
+            </li>))}</ul>
         </div>
-        <ul className="rounded-box border border-base-300 divide-y divide-base-300">{movs.map((x, k) => (
-          <li key={`${x.codigo}-${x.de}-${x.a}`} onClick={() => setSel(k)}
-            className={`grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 items-center px-3 py-2.5 cursor-pointer ${k === sel ? 'bg-primary/15' : 'hover:bg-base-200/60'} ${x.q ? '' : 'opacity-60'}`}>
-            <span className="swatch" style={{ background: x.hex }} title={x.color} />
-            <div className="min-w-0">
-              <div className="font-semibold truncate">{ctx.tiendas[x.de].corto} → {ctx.tiendas[x.a].corto}{multi && <span className="text-xs opacity-60 font-normal"> · {x.color}</span>}</div>
-              <div className="text-xs opacity-70 flex items-center gap-1.5 flex-wrap">sale porque {x.motivo === 'exceso' ? 'le sobra' : 'es ' + x.motivo} · <ChipEstado e={x.destino} /></div>
-              <div className="text-[11px] num mt-0.5 font-semibold" style={{ color: colorTiempo(x.min) }}>{fmtMin(x.min)} · {fmtKm(x.km)}{!x.real && ' (aprox.)'}</div>
-            </div>
-            <div className="text-center">
-              <Contador valor={x.q} etiqueta={`Cantidad de ${ctx.tiendas[x.de].corto} a ${ctx.tiendas[x.a].corto}`} onCambio={n => { setSel(k); cambiar(x, n); }} />
-              <div className="text-[10px] opacity-60 mt-0.5">{x.q !== x.sugerido ? `sugerido ${x.sugerido}` : 'unidades'}</div>
-            </div>
-          </li>))}</ul>
+        <div className="self-start sticky top-0">
+          <TarjetaDireccion de={m.de} a={m.a} km={m.km} q={m.q} tieneDe={tienda(m.codigo, m.de)} tieneA={tienda(m.codigo, m.a)} />
+          <div className="text-[11px] opacity-60 mt-2">Ruta por carretera. En la lista, el tiempo va en verde (menos de 45 min), naranja (hasta 2 h) o amarillo (más de 2 h).</div>
+        </div>
       </div>
-      <div className="self-start sticky top-0">
-        <TarjetaDireccion de={m.de} a={m.a} km={m.km} q={m.q} />
-        <div className="text-[11px] opacity-60 mt-2">Ruta por carretera. En la lista, el tiempo va en verde (menos de 45 min), naranja (hasta 2 h) o amarillo (más de 2 h).</div>
-      </div>
+      <ComoQuedan g={g} codigo={m.codigo} color={m.color} multi={multi} filas={porColor.get(m.codigo)!} sale={i => sale(m.codigo, i)} llega={i => llega(m.codigo, i)} />
     </div>
   );
 }
 
-function TarjetaDireccion({ de, a, km, q }: { de: number; a: number; km: number; q: number }) {
+/** Días que le alcanzan unas unidades a una tienda, a su ritmo de venta. */
+const duraTxt = (v: number, e: number, dias: number) => {
+  if (v <= 0) return e > 0 ? 'no vende' : '—';
+  const d = Math.round(e / (v / dias));
+  return d > 999 ? 'más de 999 días' : `${d} día${d === 1 ? '' : 's'}`;
+};
+
+/* Un lado del traslado: la tienda que da o la que recibe, con cuántas tiene y con cuántas queda */
+function LadoTraslado({ rol, t, dias, otros }: { rol: 'sale' | 'llega'; t: ReturnType<typeof calcModelo>['porTienda'][number] & { queda: number }; dias: number; otros: number }) {
+  return (
+    <div className="rounded-field bg-base-200/70 px-3 py-2 min-w-0">
+      <div className="text-[10px] uppercase tracking-wider font-bold opacity-60">{rol === 'sale' ? 'Sale de' : 'Llega a'}</div>
+      <div className="flex items-center gap-1.5 flex-wrap mt-0.5"><b className="truncate">{t.t.corto}</b>{t.estado !== 'vacio' && <ChipEstado e={t.estado} />}</div>
+      <div className="flex items-baseline gap-1.5 mt-1.5">
+        <span className="text-2xl font-extrabold num leading-none">{fmt(t.e)}</span><span className="text-[11px] opacity-60">tiene</span>
+        <span className="opacity-50" aria-hidden="true">→</span>
+        <span className={`text-2xl font-extrabold num leading-none ${rol === 'sale' ? 'text-warning' : 'text-success'}`}>{fmt(t.queda)}</span><span className="text-[11px] opacity-60">queda</span>
+      </div>
+      <div className="text-[11px] opacity-75 mt-1">vendió <b>{fmt(t.v)}</b> en {dias} días · {rol === 'sale' ? 'le quedan para' : 'le alcanza para'} <b>{duraTxt(t.v, t.queda, dias)}</b>
+        {otros > 0 && <span className="block opacity-80">contando {otros === 1 ? 'otro traslado' : `otros ${otros} traslados`} de esta tienda</span>}</div>
+    </div>
+  );
+}
+
+/* Todas las tiendas de ese color: lo que tienen hoy, lo que sale, lo que llega y con cuánto quedan */
+function ComoQuedan({ codigo, color, multi, filas, sale, llega }: { g: Modelo; codigo: string; color: string; multi: boolean; filas: ReturnType<typeof calcModelo>['porTienda']; sale: (i: number) => number; llega: (i: number) => number }) {
+  const { ctx } = useEstado();
+  const lista = filas.filter(x => !x.t.especial && (x.t.activa || x.t.zona === 'Almacén' || x.e > 0 || sale(x.i) || llega(x.i)))
+    .map(x => ({ ...x, s: sale(x.i), l: llega(x.i), queda: x.e - sale(x.i) + llega(x.i) }))
+    .sort((a, b) => Number(b.s + b.l > 0) - Number(a.s + a.l > 0) || b.v - a.v);
+  const max = Math.max(1, ...lista.map(x => Math.max(x.e, x.queda)));
+  return (
+    <section aria-labelledby={`quedan-${codigo}`}>
+      <div className="flex items-baseline gap-2 flex-wrap mb-1"><h3 id={`quedan-${codigo}`} className="font-bold">Cómo quedan las tiendas</h3>
+        <span className="text-xs opacity-70">{multi ? `${color} · ` : ''}antes y después de los traslados · «le dura» = días que alcanza lo que queda, a su ritmo de venta</span></div>
+      <table className="table table-sm">
+        <thead><tr><th>Tienda</th><th>Estado hoy</th><th className="text-right">Vendió</th><th className="text-right">Tiene hoy</th><th className="text-right">Sale</th><th className="text-right">Llega</th><th className="text-right">Queda</th><th>Le dura</th></tr></thead>
+        <tbody>{lista.map(x => { const mueve = x.s + x.l > 0; return (
+          <tr key={x.i} className={mueve ? '' : 'opacity-55'}>
+            <td><div className="font-semibold">{x.t.corto}</div><div className="text-[10px] opacity-60">{x.t.ciudad}</div></td>
+            <td>{x.estado !== 'vacio' && <ChipEstado e={x.estado} />}</td>
+            <td className="text-right num">{fmt(x.v)}</td>
+            <td className="text-right num">{fmt(x.e)}</td>
+            <td className={`text-right num ${x.s ? 'text-warning font-bold' : 'opacity-40'}`}>{x.s ? `−${x.s}` : '—'}</td>
+            <td className={`text-right num ${x.l ? 'text-success font-bold' : 'opacity-40'}`}>{x.l ? `+${x.l}` : '—'}</td>
+            <td className="text-right num font-extrabold text-base">{fmt(x.queda)}</td>
+            <td><div className="flex items-center gap-2">
+              <div className="h-2 w-24 rounded-full bg-base-300 overflow-hidden" aria-hidden="true"><div className={`h-full rounded-full ${x.l ? 'bg-success' : x.s ? 'bg-warning' : 'bg-base-content/30'}`} style={{ width: `${Math.min(100, Math.max(0, x.queda) / max * 100)}%` }} /></div>
+              <span className="text-xs opacity-75 whitespace-nowrap">{duraTxt(x.v, x.queda, ctx.dias)}</span></div></td>
+          </tr>); })}</tbody>
+      </table>
+    </section>
+  );
+}
+
+function TarjetaDireccion({ de, a, km, q, tieneDe, tieneA }: { de: number; a: number; km: number; q: number; tieneDe?: { e: number; queda: number }; tieneA?: { e: number; queda: number } }) {
   const { ctx } = useEstado();
   const A: Tienda = ctx.tiendas[de], B: Tienda = ctx.tiendas[a];
   const link = A.lat != null && B.lat != null ? `https://www.google.com/maps/dir/?api=1&origin=${A.lat},${A.lng}&destination=${B.lat},${B.lng}&travelmode=driving` : null;
@@ -291,8 +388,8 @@ function TarjetaDireccion({ de, a, km, q }: { de: number; a: number; km: number;
     <div className="rounded-box border-2 border-primary/50 p-4 space-y-3">
       <div className="text-lg font-extrabold">{A.corto} → {B.corto}</div>
       <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 items-start text-sm">
-        <span className="badge badge-ghost badge-sm mt-0.5">Sale de</span><div><div className="font-bold">{A.corto}</div><div className="text-xs opacity-80">{A.direccion || 'sin dirección registrada'}</div></div>
-        <span className="badge badge-primary badge-sm mt-0.5">Llega a</span><div><div className="font-bold">{B.corto}</div><div className="text-xs opacity-80">{B.direccion || 'sin dirección registrada'}</div></div>
+        <span className="badge badge-ghost badge-sm mt-0.5">Sale de</span><div><div className="font-bold">{A.corto}{tieneDe && <span className="font-normal text-xs opacity-80"> · tiene {tieneDe.e}, queda {tieneDe.queda}</span>}</div><div className="text-xs opacity-80">{A.direccion || 'sin dirección registrada'}</div></div>
+        <span className="badge badge-primary badge-sm mt-0.5">Llega a</span><div><div className="font-bold">{B.corto}{tieneA && <span className="font-normal text-xs opacity-80"> · tiene {tieneA.e}, queda {tieneA.queda}</span>}</div><div className="text-xs opacity-80">{B.direccion || 'sin dirección registrada'}</div></div>
       </div>
       <div className="flex items-baseline gap-2 border-t border-base-300 pt-3"><span className="text-[11px] opacity-60">Unidades</span><span className="text-2xl font-extrabold text-primary num">{q}</span></div>
       <Suspense fallback={<div className="h-60 rounded-field border border-base-300 grid place-items-center"><span className="loading loading-spinner" /></div>}><MapaRuta de={de} a={a} km={km} /></Suspense>

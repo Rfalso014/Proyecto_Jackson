@@ -1,12 +1,10 @@
-import { Fragment, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { titulo } from '@baldera/core/colores';
 import type { Modulo } from '@baldera/core/tipos';
 import { api, type RegistroPrecio } from '../api.ts';
-import { Ico } from './ui.tsx';
 
 /* Historial de precios: cada vez que un suplidor (o tu lista del ERP) trae un precio nuevo o distinto queda anotado.
-   «Cambios de precio» dice qué bajó, qué subió y cuánto; al abrir uno se ve la historia de ese equipo en cada suplidor. */
+   La barra «Cambios de precio» de la tabla compara con antes (qué bajó, qué subió, qué es nuevo); al abrir un equipo se ve su historia en cada suplidor. */
 
 type EquipoDe = (fuenteId: number | null, nombre: string, codigo?: string | null) => string | null;
 type Cambio = 'bajo' | 'subio' | 'nuevo';
@@ -26,78 +24,38 @@ function enriquecer(rs: RegistroPrecio[], equipoDe: EquipoDe): Fila[] {
   });
 }
 
+/* ---------- comparar con antes: cuánto costaba cada equipo en cada suplidor (y en tu lista) en otro momento ---------- */
+/** «anterior»: el precio que tenía antes de su último cambio. «fecha»: el que tenía ese día (el último visto hasta entonces). */
+export type ModoAntes = { tipo: 'anterior' } | { tipo: 'fecha'; hasta: number };
+export interface Antes { precio: number; fecha: string }
+/** equipo → («erp» o id del suplidor) → precio de antes. Si un suplidor tiene varios productos para el mismo equipo, el más barato. */
+export function preciosAntes(rs: RegistroPrecio[], equipoDe: EquipoDe, modo: ModoAntes) {
+  const porProducto = new Map<string, RegistroPrecio[]>();                  // rs viene del más nuevo al más viejo
+  for (const r of rs) { const k = r.fuenteId == null ? 'erp|' + (r.codigo ?? r.nombre) : r.fuenteId + '|' + r.nombre; const l = porProducto.get(k); if (l) l.push(r); else porProducto.set(k, [r]); }
+  const out = new Map<string, Map<string, Antes>>();
+  for (const l of porProducto.values()) {
+    const r0 = l[0];
+    let a: Antes | null = null;
+    if (modo.tipo === 'anterior') { if (r0.anterior != null) a = { precio: r0.anterior, fecha: l[1]?.visto ?? r0.visto }; }
+    else { const r = l.find(x => Date.parse(x.visto) <= modo.hasta); if (r) a = { precio: r.precio, fecha: r.visto }; }
+    if (!a) continue;
+    const eq = equipoDe(r0.fuenteId, r0.nombre, r0.codigo);
+    if (!eq) continue;
+    const fk = r0.fuenteId == null ? 'erp' : String(r0.fuenteId);
+    const m = out.get(eq) ?? new Map<string, Antes>();
+    const x = m.get(fk);
+    if (!x || a.precio < x.precio) m.set(fk, a);
+    out.set(eq, m);
+  }
+  return out;
+}
+
 /** ▼ RD$ 300 · −4 % (verde si bajó: conviene; rojo si subió) */
 export function Diferencia({ dif, pct, chico = false }: { dif: number; pct?: number; chico?: boolean }) {
   if (!dif) return <span className="opacity-50">igual</span>;
   const baja = dif < 0;
   return <span className={`num whitespace-nowrap font-semibold ${baja ? 'text-success' : 'text-error'} ${chico ? 'text-[10px]' : ''}`}>
     {baja ? '▼' : '▲'} {rd(Math.abs(dif))}{pct != null ? <span className="font-normal opacity-80"> · {baja ? '−' : '+'}{Math.abs(pct).toFixed(1)}%</span> : null}</span>;
-}
-
-/* ---------- la sección de la página de Precios ---------- */
-export function CambiosPrecio({ modulo, equipoDe, nombreDe }: { modulo: Modulo; equipoDe: EquipoDe; nombreDe: (id: string) => string }) {
-  const q = useRegistroPrecios(modulo);
-  const [dias, setDias] = useState(30);
-  const [tipo, setTipo] = useState<'cambios' | Cambio>('cambios');
-  const [fuente, setFuente] = useState('');
-  const [texto, setTexto] = useState('');
-  const [soloMios, setSoloMios] = useState(true);
-  const [abierto, setAbierto] = useState<number | null>(null);
-  const [todos, setTodos] = useState(false);
-
-  const filas = useMemo(() => enriquecer(q.data ?? [], equipoDe), [q.data, equipoDe]);
-  const desde = Date.now() - dias * 86400000;
-  // la primera vez que se ve un precio de tu lista del ERP no es «nuevo» de verdad: no se muestra
-  const enVentana = filas.filter(f => Date.parse(f.visto) >= desde && !(f.fuenteId == null && f.cambio === 'nuevo') && (!soloMios || f.eq));
-  const cuenta = { bajo: 0, subio: 0, nuevo: 0 };
-  for (const f of enVentana) cuenta[f.cambio]++;
-  const fuentes = [...new Set(filas.map(f => f.fuenteId == null ? ERP : f.fuente))].sort();
-  const t = texto.trim().toLowerCase();
-  const vista = enVentana.filter(f => (tipo === 'cambios' ? f.cambio !== 'nuevo' : f.cambio === tipo)
-    && (!fuente || (f.fuenteId == null ? ERP : f.fuente) === fuente)
-    && (!t || f.nombre.toLowerCase().includes(t) || (f.eq && nombreDe(f.eq).toLowerCase().includes(t))));
-  const mostrar = todos ? vista : vista.slice(0, 8);
-  const chip = (on: boolean) => `btn btn-xs ${on ? 'btn-primary' : 'btn-ghost border border-base-300'}`;
-
-  return (
-    <section className="rounded-box bg-base-100 border border-base-300" aria-labelledby="cambios-precio">
-      <div className="p-4 border-b border-base-300 space-y-3">
-        <div className="flex items-center gap-3 flex-wrap">
-          <div><div id="cambios-precio" className="font-bold">Cambios de precio</div>
-            <div className="text-xs opacity-60">Lo que bajó, subió o llegó nuevo en tus suplidores y en tu lista. Abre uno para ver su historia.</div></div>
-          <div className="join ml-auto">{[7, 30, 90, 365].map(d => <button key={d} className={`btn btn-xs join-item ${dias === d ? 'btn-primary' : ''}`} onClick={() => setDias(d)}>{d === 365 ? '1 año' : `${d} días`}</button>)}</div>
-        </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <button className={chip(tipo === 'cambios')} onClick={() => setTipo('cambios')}>Todos los cambios <b className="num">{cuenta.bajo + cuenta.subio}</b></button>
-          <button className={chip(tipo === 'bajo')} onClick={() => setTipo('bajo')}><span className={tipo === 'bajo' ? '' : 'text-success'}>▼</span> Bajaron <b className="num">{cuenta.bajo}</b></button>
-          <button className={chip(tipo === 'subio')} onClick={() => setTipo('subio')}><span className={tipo === 'subio' ? '' : 'text-error'}>▲</span> Subieron <b className="num">{cuenta.subio}</b></button>
-          <button className={chip(tipo === 'nuevo')} onClick={() => setTipo('nuevo')}>Nuevos <b className="num">{cuenta.nuevo}</b></button>
-          <select className="select select-xs w-44 ml-auto" value={fuente} onChange={e => setFuente(e.target.value)} aria-label="Suplidor"><option value="">Todos los suplidores</option>{fuentes.map(x => <option key={x}>{x}</option>)}</select>
-          <label className="input input-xs w-48"><Ico n="search" className="w-3.5 h-3.5 opacity-50" /><input type="search" placeholder="Buscar equipo…" value={texto} onChange={e => setTexto(e.target.value)} /></label>
-          <label className="flex items-center gap-1.5 text-xs cursor-pointer"><input type="checkbox" className="toggle toggle-xs toggle-primary" checked={soloMios} onChange={e => setSoloMios(e.target.checked)} />Solo equipos de mi lista</label>
-        </div>
-      </div>
-      {q.isLoading ? <div className="p-6 grid place-items-center"><span className="loading loading-spinner" /></div>
-        : !vista.length ? <div className="p-8 text-center text-sm opacity-60">{filas.length ? `Ningún cambio de precio en ${dias === 365 ? 'el último año' : `los últimos ${dias} días`} con estos filtros.` : 'Todavía no hay historial. Se va llenando cada vez que llega una lista nueva o se leen los enlaces.'}</div>
-        : <div className="overflow-x-auto"><table className="table table-sm">
-          <thead><tr><th>Fecha</th><th>Equipo</th><th>Suplidor</th><th className="text-right">Antes</th><th className="text-right">Ahora</th><th className="text-right">Cambio</th></tr></thead>
-          <tbody>{mostrar.map(f => (
-            <Fragment key={f.id}>
-              <tr className={`cursor-pointer hover:bg-base-200/60 ${abierto === f.id ? 'bg-primary/10' : ''}`} onClick={() => setAbierto(abierto === f.id ? null : f.id)} aria-expanded={abierto === f.id}>
-                <td className="whitespace-nowrap text-xs">{dia(f.visto)}</td>
-                <td><div className="font-semibold">{f.eq ? nombreDe(f.eq) : titulo(f.nombre)}</div>{f.eq && <div className="text-[10px] opacity-60">“{f.nombre}”</div>}</td>
-                <td className="text-sm">{f.fuenteId == null ? <span className="badge badge-ghost badge-sm">{ERP}</span> : f.fuente}</td>
-                <td className="text-right num opacity-70">{f.anterior == null ? '—' : rd(f.anterior)}</td>
-                <td className="text-right num font-semibold">{rd(f.precio)}</td>
-                <td className="text-right">{f.cambio === 'nuevo' ? <span className="badge badge-info badge-soft badge-sm">nuevo</span> : <Diferencia dif={f.dif} pct={f.pct} />}</td>
-              </tr>
-              {abierto === f.id && <tr className="bg-base-200/40"><td colSpan={6}>
-                <HistoriaDe filas={filas.filter(x => f.eq ? x.eq === f.eq : x.fuenteId === f.fuenteId && x.nombre === f.nombre)} titulo={f.eq ? nombreDe(f.eq) : titulo(f.nombre)} /></td></tr>}
-            </Fragment>))}</tbody>
-        </table></div>}
-      {vista.length > 8 && <div className="p-3 text-center"><button className="btn btn-ghost btn-xs" onClick={() => setTodos(v => !v)}>{todos ? 'Ver menos' : `Ver los ${vista.length}`}</button></div>}
-    </section>
-  );
 }
 
 /* ---------- historia de un equipo (en la tabla de comparativa, al abrir un equipo) ---------- */

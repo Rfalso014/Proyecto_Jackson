@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { fmt } from '@baldera/core/calculo';
+import { fmt, fmtMin, trasladosModelo } from '@baldera/core/calculo';
 import { titulo } from '@baldera/core/colores';
 import { origenTexto, proximaQuincena } from '@baldera/core/pedido-ui';
 import { MODULOS, type Modulo } from '@baldera/core/tipos';
@@ -19,7 +19,7 @@ export const REVISION: Record<string, { t: string; sub: string; modulos: Modulo[
 
 /* ---------- Pedido y reparto ---------- */
 export function VentanaPedido({ onCerrar, onCorreo, excelUrl }: { onCerrar: () => void; onCorreo: () => void; excelUrl: string | null }) {
-  const { modulo, modelos, ctx, lineas, abrirModelo } = useEstado();
+  const { modulo, modelos, ctx, lineas, abrirModelo, an } = useEstado();
   const filas = Object.values(lineas).map(l => {
     const m = modelos.find(x => x.g.variantes.some(v => v.codigo === l.codigo)); if (!m) return null;
     const v = m.g.variantes.find(x => x.codigo === l.codigo)!;
@@ -41,10 +41,72 @@ export function VentanaPedido({ onCerrar, onCorreo, excelUrl }: { onCerrar: () =
   const ventaAmbos = conAmbos.reduce((a, x) => a + x.f.l.cantidad * x.d.venta!, 0), costoAmbos = conAmbos.reduce((a, x) => a + x.f.l.cantidad * x.d.costo!, 0);
   const margen = ventaAmbos - costoAmbos, pctMargen = ventaAmbos > 0 ? margen / ventaAmbos : 0;
   const hayDinero = conCosto.length > 0;
+  // tres pestañas: por modelo (la compra), por tienda (lo que lleva cada una) y traslados (lo que se mueve entre tiendas)
+  type Vista = 'modelo' | 'tienda' | 'traslados';
+  const [vista, setVista] = useState<Vista>(() => { const v = localStorage.getItem('pedido-vista'); return v === 'tienda' || v === 'traslados' ? v : 'modelo'; });
+  const cambiarVista = (v: Vista) => { setVista(v); localStorage.setItem('pedido-vista', v); };
+  const envios = (rep: Record<number, number>) => Object.entries(rep).map(([i, q]) => [+i, q] as const).filter(([, q]) => q > 0)
+    .sort((a, b) => b[1] - a[1] || ctx.tiendas[a[0]].corto.localeCompare(ctx.tiendas[b[0]].corto));
+  const repartidas = (rep: Record<number, number>) => Object.values(rep).reduce((a, q) => a + Math.max(0, q), 0);
+  const porTienda = new Map<number, { q: number; items: { k: string; nombre: string; color: string; hex: string; q: number }[] }>();
+  for (const f of filas) for (const [i, q] of envios(f.rep)) {
+    const x = porTienda.get(i) ?? { q: 0, items: [] };
+    x.q += q; x.items.push({ k: f.l.codigo, nombre: titulo(f.g.nombre), color: f.v.color, hex: f.v.hex, q });
+    porTienda.set(i, x);
+  }
+  // traslados entre tiendas (no se compran: se mueven) de los modelos del pedido y de los que les cambiaste un traslado
+  const tocados = new Set((an.traslados ?? []).map(x => x.codigo));
+  const movs = modelos.filter(m => m.g.variantes.some(v => lineas[v.codigo] || tocados.has(v.codigo)))
+    .flatMap(m => trasladosModelo(ctx, m.g).filter(x => x.q > 0).map(x => ({ ...x, nombre: titulo(m.g.nombre), gid: m.g.id })));
+  const totalMovs = movs.reduce((a, x) => a + x.q, 0);
+  const tiendasOrden = [...porTienda.entries()].sort((a, b) => a[0] - b[0]);
+  // traslados ordenados por la tienda de donde salen (así se arma lo que sale de cada una)
+  const movsOrden = [...movs].sort((a, b) => ctx.tiendas[a.de].corto.localeCompare(ctx.tiendas[b.de].corto) || ctx.tiendas[a.a].corto.localeCompare(ctx.tiendas[b.a].corto));
+  const PESTANAS: [Vista, string, number | null][] = [['modelo', 'Por modelo', null], ['tienda', 'Por tienda', null], ['traslados', 'Traslados', movs.length]];
+  const ayuda = vista === 'tienda' ? `Lo que hay que llevar a cada tienda cuando llegue el pedido · ${porTienda.size} tienda${porTienda.size === 1 ? '' : 's'}`
+    : vista === 'traslados' ? `${totalMovs} unidades que no se compran: se mueven de una tienda a otra`
+    : 'Cada número es cuántas unidades van a esa tienda';
+  const sinRepartir = filas.map(f => ({ f, n: f.l.cantidad - repartidas(f.rep) })).filter(x => x.n > 0);
   return (
     <Ventana titulo="Pedido y reparto a tiendas" ceja={MODULOS[modulo]} sub={`${fmt(total)} unidades · ${filas.length} línea(s)`} onCerrar={onCerrar}>
       <div className="p-6">
-        {filas.length ? (
+        {(filas.length > 0 || movs.length > 0) && <div className="flex items-center gap-3 flex-wrap mb-3">
+          <div role="tablist" aria-label="Ver el pedido" className="join">
+            {PESTANAS.map(([k, t, n]) =>
+              <button key={k} role="tab" aria-selected={vista === k} className={`btn btn-sm join-item ${vista === k ? 'btn-primary' : ''}`} onClick={() => cambiarVista(k)}>
+                {t}{n != null && <span className={`badge badge-sm ${vista === k ? 'bg-white/25 border-0 text-white' : 'badge-ghost'}`}>{n}</span>}</button>)}
+          </div>
+          <span className="text-xs opacity-70">{ayuda}</span>
+        </div>}
+        {vista === 'traslados' ? (movs.length ? (
+          <table className="table table-sm">
+            <thead><tr><th>Sale de</th><th></th><th>Llega a</th><th>Modelo</th><th>Color</th><th className="text-right">Cant.</th><th>Camino</th><th></th></tr></thead>
+            <tbody>{movsOrden.map(m => (
+              <tr key={`${m.codigo}-${m.de}-${m.a}`}>
+                <td><b>{ctx.tiendas[m.de].corto}</b><div className="text-[10px] opacity-60">{m.motivo === 'exceso' ? 'le sobra' : m.motivo}</div></td>
+                <td className="opacity-50" aria-hidden="true">→</td>
+                <td><b>{ctx.tiendas[m.a].corto}</b></td>
+                <td className="font-medium">{m.nombre}</td>
+                <td><span className="inline-flex items-center gap-1.5"><span className="swatch" style={{ background: m.hex }} />{m.color}</span></td>
+                <td className="text-right num font-bold">{m.q}{m.q !== m.sugerido && <div className="text-[10px] font-normal opacity-60">sugerido {m.sugerido}</div>}</td>
+                <td className="text-xs num opacity-80">{fmtMin(m.min)}</td>
+                <td><button className="btn btn-ghost btn-xs" onClick={() => { onCerrar(); abrirModelo(m.gid); }}>Editar</button></td>
+              </tr>))}</tbody>
+          </table>) : <div className="opacity-60 py-6 text-center">No hay traslados para los modelos de este pedido. Se ponen en cada modelo, en «Sugerencias de traslado».</div>)
+        : filas.length > 0 && vista === 'tienda' ? (
+          <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{tiendasOrden.map(([i, x]) => (
+              <div key={i} className="rounded-box border border-base-300 bg-base-100 p-3">
+                <div className="flex items-baseline gap-2"><b className="text-base">{ctx.tiendas[i].corto}</b><span className="text-[11px] opacity-60 truncate">{ctx.tiendas[i].ciudad}</span>
+                  <span className="ml-auto text-2xl font-extrabold num text-primary leading-none">{x.q}</span><span className="text-xs opacity-60">uds</span></div>
+                <ul className="mt-2 space-y-1">{x.items.map(it => (
+                  <li key={it.k} className="flex items-center gap-2 text-sm"><b className="num w-7 text-right shrink-0">{it.q}</b><span className="opacity-40">×</span>
+                    <span className="truncate">{it.nombre}</span><span className="inline-flex items-center gap-1 text-[11px] opacity-70 shrink-0"><span className="swatch" style={{ background: it.hex }} />{it.color}</span></li>))}</ul>
+              </div>))}</div>
+            {sinRepartir.length > 0 && <div role="note" className="alert alert-soft alert-warning text-sm py-2">
+              Sin tienda: {sinRepartir.map(x => `${x.n} de ${titulo(x.f.g.nombre)} (${x.f.v.color})`).join(', ')}. Se quedan en el almacén; para mandarlas a una tienda, ábrelo con «Editar» en «Por modelo».</div>}
+          </div>
+        ) : filas.length ? (
           <table className="table table-sm">
             <thead><tr><th>Modelo</th><th>Color</th><th className="text-right">Cant.</th><th>{modulo === 'claro' ? 'Almacén Claro' : 'Suplidor'}</th>{hayDinero && <th className="text-right" title="Precio por unidad del suplidor × cantidad">Costo</th>}<th>Cuando llegue, enviar a</th><th></th></tr></thead>
             <tbody>{filas.map((f, k) => (
@@ -57,11 +119,17 @@ export function VentanaPedido({ onCerrar, onCorreo, excelUrl }: { onCerrar: () =
                   <div className="font-semibold">{rd(f.l.cantidad * dinero[k].costo!)}</div>
                   <div className={dinero[k].otro ? 'text-warning' : 'opacity-60'} title={dinero[k].otro ? `${origenTexto(modulo, f.l.origen)} no tiene precio de este modelo; se usa el de ${dinero[k].de}` : undefined}>
                     {rd(dinero[k].costo!)} c/u{dinero[k].otro ? ` · ${dinero[k].de}` : ''}</div></>}</td>}
-                <td className="text-xs">{Object.entries(f.rep).filter(([, q]) => q > 0).map(([i, q]) => <span key={i} className="badge badge-ghost badge-sm mr-1 mb-1">{ctx.tiendas[+i].corto} {q}</span>)}</td>
+                <td>{(() => { const n = repartidas(f.rep), falta = f.l.cantidad - n; return <>
+                  <div className="flex flex-wrap gap-1.5">{envios(f.rep).map(([i, q]) => (
+                    <span key={i} className="inline-flex items-center gap-1.5 rounded-full border border-base-300 bg-base-100 py-0.5 pl-0.5 pr-2.5 text-sm" title={`${q} unidad${q === 1 ? '' : 'es'} a ${ctx.tiendas[i].corto}`}>
+                      <b className="num grid place-items-center min-w-6 h-6 px-1.5 rounded-full bg-primary text-primary-content text-xs">{q}</b>{ctx.tiendas[i].corto}</span>))}</div>
+                  <div className={`text-[11px] mt-1 ${falta === 0 ? 'opacity-60' : 'text-warning font-semibold'}`}>
+                    {falta === 0 ? `✓ Las ${n} repartidas` : falta > 0 ? `Faltan ${falta} por repartir: se quedan en el almacén` : `Se reparten ${n}, ${-falta} más de las que compras`}
+                    {' · '}{f.l.reparto ? 'tu reparto' : 'reparto sugerido'}</div></>; })()}</td>
                 <td><button className="btn btn-ghost btn-xs" onClick={() => { onCerrar(); abrirModelo(f.g.id); }}>Editar</button></td>
               </tr>))}</tbody>
           </table>) : <div className="opacity-60">Todavía no hay nada en el pedido. Escribe cantidades en la columna “Comprar”.</div>}
-        {filas.length > 0 && (hayDinero ? (
+        {vista !== 'traslados' && filas.length > 0 && (hayDinero ? (
           <div className="mt-4 flex flex-wrap items-end gap-x-8 gap-y-2 rounded-box bg-base-200/60 px-4 py-3">
             <div><div className="text-xs opacity-60">Total del pedido</div><div className="text-xl font-bold num">{rd(costo)}</div>
               {conCosto.length < filas.length && <div className="text-[11px] text-warning">{filas.length - conCosto.length} línea(s) sin precio de suplidor no cuentan</div>}</div>

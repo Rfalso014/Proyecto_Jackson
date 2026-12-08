@@ -2,7 +2,8 @@ import { readFileSync, existsSync } from 'node:fs';
 import * as XLSX from 'xlsx';
 import { describe, expect, it } from 'vitest';
 import {
-  agrupar, calcModelo, combinar, conCantidadesTraslado, conDecisionesParado, conSustitutos, coincidenciaSegura, crearComparador, esPaginaJs, extraerPrecios, leerListaErp, extraerPreciosJson, numeroPrecio, paradosSinDestino, sugerirModelos, todosLosTraslados, crearFnRuta, perteneceAModulo, leerReporte, repartoAuto, separarColor, sugColores, trasladosModelo,
+  agrupar, calcModelo, combinar, conCantidadesTraslado, conDecisionesParado, conSustitutos, coincidenciaSegura, crearComparador, esPaginaJs, extraerPrecios, leerListaErp, extraerPreciosJson, numeroPrecio, paradosSinDestino, sugerirModelos, todosLosTraslados, crearFnRuta, perteneceAModulo, leerReporte, moduloDeExistencia, repartoAuto, separarColor, sugColores, trasladosModelo,
+  planearRuta, minutosDeMas, fmtMin,
   type Contexto, type Modelo, type Tienda,
 } from '../src/index.ts';
 
@@ -131,6 +132,18 @@ describe.skipIf(!hay)('reportes reales del ERP', () => {
   });
 });
 
+describe('existencia sin módulo en el nombre (ExportXls tal como sale del ERP)', () => {
+  const libro = (filas: unknown[][]) => { const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(filas), 'Sheet'); return new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer); };
+  const cab = [['Marca', 'Proveedor', null, null, 'Estado'], [], ['Cantidad', null, null, null, null, null, null, null, 'Entidad'], ['Mod.', null, null, 'Modelo', null, null, null, null, 'BCM AILA', 'Total']];
+  it('si trae artículos «EP» (aunque venga mezclada con Claro) es de Equipos propios', () => {
+    const r = moduloDeExistencia(libro([...cab, ['8119', null, null, 'EP SAMSUNG A37 5G 256GB/8RAM', null, null, null, null, 1, 1], ['7008360', null, null, '7008360 TELEFONO FIJO LOGIC FIXO 100', null, null, null, null, 2, 2], ['Total', null, null, null, null, null, null, null, 3, 3]]));
+    expect(r).toEqual({ modulo: 'ep', ep: 1, otros: 1 });
+  });
+  it('si no trae ninguno «EP» no se adivina (puede ser Claro o Accesorios)', () => {
+    expect(moduloDeExistencia(libro([...cab, ['7008360', null, null, 'TELEFONO FIJO LOGIC FIXO 100', null, null, null, null, 2, 2]])).modulo).toBeNull();
+  });
+});
+
 describe('descontinuados y parados', () => {
   it('descontinuado: lo que pasa de 30 días va a quien lo vende y lo que no se vende, al almacén', () => {
     const s = TIENDAS.map((): [number, number] => [0, 0]);
@@ -157,6 +170,10 @@ describe('descontinuados y parados', () => {
     const mv = trasladosModelo(c2, g);
     expect(mv).toHaveLength(1);
     expect(mv[0]).toMatchObject({ de: idx('BCN LA SIRENA'), a: idx('BCN GURABO'), q: 3, motivo: 'parado (elegido)' });
+    // lo decidido a mano sale aunque el modelo se vaya a comprar o el viaje pase del límite
+    const compra = { '8': { cantidad: 10 } };
+    expect(todosLosTraslados(c2, [g], compra, true)[0].moves).toHaveLength(1);
+    expect(todosLosTraslados(c2, [g], {}, false, 0)[0].moves).toHaveLength(1);
     const c3 = conDecisionesParado(ctx, [{ codigo: '8', tienda: TIENDAS[idx('BCN LA SIRENA')].id, accion: 'dejar', destino: null }]);
     expect(trasladosModelo(c3, g)).toHaveLength(0);
     expect(paradosSinDestino(c3, g)[0].decision?.accion).toBe('dejar');
@@ -296,5 +313,63 @@ describe('la memoria de «Por revisar» reconoce el mismo producto escrito disti
   it('otra memoria u otra RAM es otro producto', () => {
     expect(huellaNombre('Samsung A16 4/128GB')).not.toBe(huellaNombre('Samsung A16 6/128GB'));
     expect(huellaNombre('Samsung A16 4/128GB')).not.toBe(huellaNombre('Samsung A16 4/256GB'));
+  });
+});
+
+describe('ruta de traslados', () => {
+  const E = (de: string, a: string) => ({ de: idx(de), a: idx(a) });
+  const encargos = [E('BCN LA SIRENA', 'BCN JARABACOA'), E('BCN GURABO', 'BCN SIRENA MOCA'), E('BCN SIRENA SADHALA', 'BCN NACIONAL'),
+    E('BCN JUMBO MOCA', 'BCN SAN LUIS'), E('BCN NACIONAL', 'BCN JUMBO MOCA')];
+  it('recoge antes de dejar y gana a ir de uno en uno', () => {
+    const p = planearRuta(encargos, ctx.ruta, { inicio: idx('ALMACEN PRINCIPAL'), volver: true });
+    expect(p.exacta).toBe(true);
+    encargos.forEach((_, k) => {
+      const r = p.paradas.findIndex(x => x.recoge.includes(k)), d = p.paradas.findIndex(x => x.deja.includes(k));
+      expect(r).toBeGreaterThanOrEqual(0); expect(d).toBeGreaterThan(r);
+    });
+    expect(p.paradas.map(x => TIENDAS[x.tienda].corto)).toEqual(['Gurabo', 'Sirena Sadhala', 'Nacional', 'La Sirena', 'Jarabacoa', 'Jumbo Moca', 'Sirena Moca', 'San Luis']);
+    expect(Math.round(p.min)).toBe(139);
+    expect(p.unoPorUno.min).toBeGreaterThan(p.min + 100);
+  });
+  it('ida y vuelta entre dos tiendas: vuelve a pasar por la primera', () => {
+    const p = planearRuta([E('BCN GURABO', 'BCN SAN LUIS'), E('BCN SAN LUIS', 'BCN GURABO')], ctx.ruta, { inicio: null, volver: false });
+    const n = p.paradas.map(x => TIENDAS[x.tienda].corto);
+    expect(n).toHaveLength(3); expect(n[0]).toBe(n[2]);
+    expect(p.paradas[1].deja).toHaveLength(1); expect(p.paradas[1].recoge).toHaveLength(1);   // en la del medio deja y recoge
+  });
+  it('con muchas tiendas usa el cálculo aproximado y sigue respetando el orden', () => {
+    const norte = TIENDAS.map((t, i) => ({ t, i })).filter(x => x.t.zona !== 'Metro' && !x.t.especial && x.t.lat != null).map(x => x.i);
+    const muchos = norte.map((de, k) => ({ de, a: norte[(k + 3) % norte.length] }));
+    const p = planearRuta(muchos, ctx.ruta, { inicio: idx('ALMACEN PRINCIPAL'), volver: true });
+    expect(p.exacta).toBe(false);
+    muchos.forEach((_, k) => expect(p.paradas.findIndex(x => x.deja.includes(k))).toBeGreaterThan(p.paradas.findIndex(x => x.recoge.includes(k))));
+  });
+  it('pasa por la parada extra aunque no se mueva nada', () => {
+    const p = planearRuta([E('BCN GURABO', 'BCN SAN LUIS')], ctx.ruta, { inicio: idx('ALMACEN PRINCIPAL'), volver: true, extras: [idx('BCN JUMBO MOCA')] });
+    const extra = p.paradas.find(x => x.tienda === idx('BCN JUMBO MOCA'));
+    expect(extra?.extra).toBe(true); expect(extra?.recoge).toEqual([]); expect(extra?.deja).toEqual([]);
+  });
+  it('lo que queda de camino casi no suma minutos', () => {
+    const p = planearRuta(encargos, ctx.ruta, { inicio: idx('ALMACEN PRINCIPAL'), volver: true });
+    expect(minutosDeMas(p, E('BCN SIRENA MOCA', 'BCN JUMBO MOCA'), ctx.ruta, true)).toBeLessThan(6);
+    expect(minutosDeMas(p, E('BCN GURABO', 'BCM AILA'), ctx.ruta, true)).toBeGreaterThan(60);
+  });
+});
+
+describe('fmtMin', () => {
+  it('redondea antes de separar horas y minutos (nunca «1 h 60 min»)', () => {
+    expect(fmtMin(119.6)).toBe('2 h 00 min');
+    expect(fmtMin(59.7)).toBe('1 h 00 min');
+    expect(fmtMin(83)).toBe('1 h 23 min');
+    expect(fmtMin(0.4)).toBe('< 1 min');
+  });
+});
+
+describe('ruta de Luis', () => {
+  it('reconoce lo de Jackson por su id', async () => {
+    const { claveDeIdJackson, claveLuis } = await import('../src/luis.ts');
+    expect(claveDeIdJackson('j:EP002:Tienda A:tienda b')).toBe(claveLuis('EP002', 'TIENDA A', 'TIENDA B'));
+    expect(claveDeIdJackson(15)).toBeNull();
+    expect(claveDeIdJackson('r:EP002:A:B')).toBeNull();
   });
 });
