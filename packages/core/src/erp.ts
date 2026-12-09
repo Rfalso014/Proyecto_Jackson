@@ -76,6 +76,23 @@ export function moduloDeExistencia(datos: ArrayBuffer | Uint8Array): { modulo: '
   return { modulo: ep > 0 ? 'ep' : null, ep, otros };
 }
 
+/** Cuánto se parecen dos existencias (0 a 1): por cada artículo, lo que tienen en común sobre lo que tienen entre las dos
+ *  (Jaccard con las cantidades). Sirve para saber de qué módulo es una existencia que llegó sin decirlo: la de Claro y la de
+ *  Equipos propios traen los mismos artículos «EP», pero la de Equipos propios trae además cientos de equipos que no son «EP». */
+export function parecido(a: Reporte, b: Reporte): number {
+  const ma = new Map<string, number>(), mb = new Map<string, number>();
+  for (const f of a.filas) ma.set(f.codigo, (ma.get(f.codigo) ?? 0) + Math.max(0, f.total));
+  for (const f of b.filas) mb.set(f.codigo, (mb.get(f.codigo) ?? 0) + Math.max(0, f.total));
+  let comun = 0, total = 0;
+  for (const k of new Set([...ma.keys(), ...mb.keys()])) {
+    const x = ma.get(k) ?? 0, y = mb.get(k) ?? 0;
+    // un artículo sin unidades cuenta como 1 (está en la lista)
+    const [p, q] = [ma.has(k) ? Math.max(x, 1) : 0, mb.has(k) ? Math.max(y, 1) : 0];
+    comun += Math.min(p, q); total += Math.max(p, q);
+  }
+  return total ? comun / total : 0;
+}
+
 /** Columnas de los reportes que no son tiendas. */
 export const NO_TIENDAS = ['BCN CONTABILIDAD', 'VENTAS MASIVAS'];
 

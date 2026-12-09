@@ -78,6 +78,12 @@ describe('sugerido y reparto', () => {
   it('descontinuado no sugiere compra', () => {
     expect(calcModelo(ctx, { ...g, descontinuado: true }).sugerido).toBe(0);
   });
+  it('se vende rápido: «Quiebre» si falta en alguna tienda que lo vende, si no «Reponer»', () => {
+    expect(calcModelo(ctx, g).estatus).toBe('Reponer');   // todas tienen algo
+    let primera = true;
+    const s3 = s1.map(([v, e]): [number, number] => { if (v && primera) { primera = false; return [v, 0]; } return [v, e]; });
+    expect(calcModelo(ctx, { ...g, variantes: [{ ...g.variantes[0], s: s3 }] }).estatus).toBe('Quiebre');
+  });
 });
 
 describe('sustitutos y agrupación manual', () => {
@@ -371,5 +377,21 @@ describe('ruta de Luis', () => {
     expect(claveDeIdJackson('j:EP002:Tienda A:tienda b')).toBe(claveLuis('EP002', 'TIENDA A', 'TIENDA B'));
     expect(claveDeIdJackson(15)).toBeNull();
     expect(claveDeIdJackson('r:EP002:A:B')).toBeNull();
+  });
+});
+
+describe('devolver a Claro', () => {
+  it('va a la oficina de Claro más cercana', async () => {
+    const { oficinaMasCercana, OFICINAS_CLARO } = await import('../src/luis.ts');
+    const { crearFnRuta } = await import('../src/calculo.ts');
+    const base = { alias: [], activa: true, especial: false };
+    const tiendas = [
+      { ...base, id: 1, erp: 'BCN GURABO', corto: 'Gurabo', zona: 'Norte' as const, ciudad: 'Santiago', lat: 19.4745, lng: -70.6766 },
+      { ...base, id: 2, erp: 'BCM JUMBO MELLA', corto: 'Jumbo Mella', zona: 'Metro' as const, ciudad: 'Santo Domingo', lat: 18.5167, lng: -69.8544 },
+      ...OFICINAS_CLARO.map((o, k) => ({ ...base, ...o, id: 10 + k, especial: true })),
+    ];
+    const ctx = { tiendas, dias: 30, cob: 15, ruta: crearFnRuta(tiendas, []) } as unknown as Parameters<typeof oficinaMasCercana>[0];
+    expect(tiendas[oficinaMasCercana(ctx, 0)].erp).toBe('OFICINA CLARO SANTIAGO');
+    expect(tiendas[oficinaMasCercana(ctx, 1)].erp).toBe('OFICINA CLARO SANTO DOMINGO');
   });
 });

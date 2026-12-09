@@ -76,9 +76,9 @@ export function glosario(cob: number, dias: number): Record<string, [string, str
     descont: ['Descontinuado', 'Ya no viene: no se sugiere comprarlo y lo que sobra en las tiendas (más de 30 días de venta) se mueve a donde se vende o al almacén.'],
     revisado: ['Revisado', 'Ya lo miraste en este pedido. Se marca solo al escribir una cantidad y se limpia al empezar un pedido nuevo.'],
     dias: ['Días de inventario', 'Para cuántos días alcanza lo que hay al ritmo de venta: stock ÷ (vendidas ÷ días del período).'],
-    rotacion: ['Rotación', 'Vendidas ÷ stock. 1 o más: se vende rápido (Reponer). Entre 0.4 y 1: Saludable. Menos de 0.4: hay de más (Sobrestock).'],
+    rotacion: ['Rotación', 'Vendidas ÷ stock. 1 o más: se vende rápido (Quiebre o Reponer). Entre 0.4 y 1: Saludable. Menos de 0.4: hay de más (Sobrestock).'],
     prioridad: ['Prioridad', `Urge: alcanza para menos de ${Math.round(cob / 2)} días. Pronto: para menos de ${cob}. Baja: el resto, o descontinuado.`],
-    estatus: ['Estatus', 'Reponer, Saludable o Sobrestock según la rotación; Sin mov. si no vendió nada; Agotado si no hay stock.'],
+    estatus: ['Estatus', 'Quiebre: se vende rápido y ya falta en alguna tienda que lo vende. Reponer: se vende rápido, pero todavía no falta en ninguna. Saludable o Sobrestock según la rotación; Sin mov. si no vendió nada; Agotado si no hay stock.'],
     enviar: ['Enviar', 'Cuántas de lo que compras van a cada tienda. Si escribes aquí, el total a comprar se suma solo.'],
     cobertura: ['Cobertura', `Para cuántos días quieres tener inventario. Ahora: ${cob} días. Cambia el sugerido y lo que necesita cada tienda.`],
   };
@@ -98,7 +98,7 @@ export function Ayuda({ k, children, der = false }: { k: string; children?: Reac
 const CLS_PRIO: Record<Prioridad, string> = { Urge: 'badge-error', Pronto: 'badge-warning', Baja: 'badge-ghost' };
 const AYUDA_PRIO: Record<Prioridad, string> = { Urge: 'Urge: el inventario alcanza para menos de la mitad de la cobertura.', Pronto: 'Pronto: el inventario alcanza para menos de la cobertura.', Baja: 'Baja: alcanza para la cobertura o más, o está descontinuado.' };
 export const BadgePrio = ({ p, className = '' }: { p: Prioridad; className?: string }) => <span className={`badge badge-xs ${CLS_PRIO[p]} ${className}`} title={AYUDA_PRIO[p]}>{p}</span>;
-const CLS_EST: Record<Estatus, string> = { Reponer: 'badge-primary', Saludable: 'badge-success', Sobrestock: 'badge-secondary badge-outline', 'Sin mov.': 'badge-ghost', Agotado: 'badge-neutral' };
+const CLS_EST: Record<Estatus, string> = { Quiebre: 'badge-primary', Reponer: 'badge-warning', Saludable: 'badge-success', Sobrestock: 'badge-secondary badge-outline', 'Sin mov.': 'badge-ghost', Agotado: 'badge-neutral' };
 export const BadgeEstatus = ({ e }: { e: Estatus }) => <span className={`badge badge-sm ${CLS_EST[e]}`}>{e}</span>;
 
 export const Tarjeta = ({ titulo, valor, sub, destaca = false, children }: { titulo: string; valor?: ReactNode; sub?: ReactNode; destaca?: boolean; children?: ReactNode }) => (

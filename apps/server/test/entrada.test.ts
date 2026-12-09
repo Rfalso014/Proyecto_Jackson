@@ -1,0 +1,97 @@
+/* Carpeta de entrada: de qué módulo es una existencia que llega sin decirlo en el nombre (p. ej. «ExportXls(5).xlsx»).
+   Usa una carpeta temporal y una base PGlite en memoria (no toca app/data). */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as XLSX from 'xlsx';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { abrir, type Db } from '../src/db.ts';
+
+const dir = mkdtempSync(join(tmpdir(), 'entrada-prueba-'));
+process.env.DATOS_DIR = dir;
+process.env.CARPETA_ENTRADA = join(dir, 'entrada');
+let db: Db, E: typeof import('../src/entrada.ts');
+
+/** Una existencia como la del ERP: columna «Mod.», el nombre, las tiendas y «Total». */
+const existencia = (filas: ([string, string] | [string, string, number])[]) => {
+  const ws = XLSX.utils.aoa_to_sheet([['Mod.', 'Modelo', 'BCN GURABO', 'Total'], ...filas.map(([c, n, q = 2]) => [c, n, q, q]), ['Total', null, 0, 0]]);
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Sheet');
+  return new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer);
+};
+const ultimo = () => E.estado().ultimos[0];
+
+beforeAll(async () => {
+  db = await abrir({ dir: 'memory://' });
+  E = await import('../src/entrada.ts');
+  await db.q(`insert into articulos (modulo, codigo, nombre) values ('claro', '7013266', 'ROUTER BAC WI-FI TCL MW45'), ('claro', '7013716', 'SAM GALAXY A07 128/4 BLACK'),
+    ('acc', 'GAR152', 'ADAPTADOR USB-C 20W'), ('acc', 'CAB237', 'CABLE USB TIPO C')`);
+}, 60_000);
+afterAll(async () => { await db?.cerrar(); rmSync(dir, { recursive: true, force: true }); });
+
+describe('existencia sin el módulo en el nombre (todavía sin cargas para comparar)', () => {
+  it('si sus artículos ya se cargaron en Claro, es de Claro', async () => {
+    await E.recibir(db, [{ nombre: 'ExportXls(5).xlsx', datos: existencia([['7013266', 'ROUTER BAC WI-FI TCL MW45'], ['7013716', 'SAM GALAXY A07 128/4 BLACK'], ['7099999', 'EQUIPO NUEVO X']]) }], {});
+    expect(ultimo()).toMatchObject({ estado: 'esperando', modulo: 'claro' });
+    expect(ultimo().mensaje).toMatch(/Se reconoció como Claro: no trae «EP» y 2 de sus 3 artículos ya estaban en Claro/);
+  });
+
+  it('si son de Accesorios, es de Accesorios', async () => {
+    await E.recibir(db, [{ nombre: 'ExportXls(6).xlsx', datos: existencia([['GAR152', 'ADAPTADOR USB-C 20W'], ['CAB237', 'CABLE USB TIPO C']]) }], {});
+    expect(ultimo()).toMatchObject({ estado: 'esperando', modulo: 'acc' });
+  });
+
+  it('solo con artículos «EP» es de Equipos propios', async () => {
+    await E.recibir(db, [{ nombre: 'ExportXls(7).xlsx', datos: existencia([['EP100', 'EP BLU C9 64GB GRIS'], ['EP101', 'EP HONOR PLAY 10 NEGRO']]) }], {});
+    expect(ultimo()).toMatchObject({ estado: 'esperando', modulo: 'ep' });
+  });
+
+  it('vacía (solo los títulos): lo dice claro, no habla de «EP»', async () => {
+    await E.recibir(db, [{ nombre: 'ExportXls(8).xlsx', datos: existencia([]) }], {});
+    expect(ultimo().estado).toBe('error');
+    expect(ultimo().mensaje).toMatch(/está vacía/);
+  });
+
+  it('si no se conoce ninguno de sus artículos, pide el nombre (no adivina)', async () => {
+    await E.recibir(db, [{ nombre: 'ExportXls(9).xlsx', datos: existencia([['ZZ1', 'ALGO NUEVO'], ['ZZ2', 'OTRA COSA']]) }], {});
+    expect(ultimo().estado).toBe('error');
+    expect(ultimo().mensaje).toMatch(/ninguno de sus artículos se ha cargado antes/);
+  });
+});
+
+/* Así vienen del ERP: la de Claro y la de Equipos propios traen los mismos «EP» con las mismas cantidades;
+   la de Equipos propios trae además muchos equipos que no son «EP», la de Claro solo unos pocos. */
+const EP = Array.from({ length: 40 }, (_, i): [string, string, number] => [`${6000 + i}`, `EP MODELO ${i}`, 10 + (i % 7)]);
+const CLARO_POCOS: [string, string, number][] = [['7013266', 'ROUTER BAC WI-FI TCL MW45', 1], ['7013716', 'SAM GALAXY A07 128/4 BLACK', 2]];
+const OTROS_EP = Array.from({ length: 30 }, (_, i): [string, string, number] => [`${7014000 + i}`, `SAMSUNG A${i} 128GB`, 20 + i]);
+
+describe('Claro y Equipos propios, comparando con la última existencia de cada uno', () => {
+  beforeAll(async () => {
+    const guardar = (modulo: string, datos: Uint8Array) => db.q(`insert into cargas (modulo, dias, archivo_existencia) values ($1, 60, $2)`, [modulo, datos]);
+    await guardar('claro', existencia([...EP, ...CLARO_POCOS]));
+    await guardar('ep', existencia([...EP, ...CLARO_POCOS.map(([c, n]) => [c, n, 33] as [string, string, number]), ...OTROS_EP]));
+    await guardar('acc', existencia([['GAR152', 'ADAPTADOR USB-C 20W', 50], ['CAB237', 'CABLE USB TIPO C', 80]]));
+  });
+
+  it('la de Claro (trae «EP») se reconoce como Claro, aunque cambien unas cantidades', async () => {
+    const hoy = [...EP.map(([c, n, q], i) => [c, n, i % 5 ? q : q - 1] as [string, string, number]), ...CLARO_POCOS];
+    await E.recibir(db, [{ nombre: 'ExportXls(10).xlsx', datos: existencia(hoy) }], {});
+    expect(ultimo()).toMatchObject({ estado: 'esperando', modulo: 'claro' });
+    expect(ultimo().mensaje).toMatch(/Se reconoció como Claro: se parece \d+ % a la última de Claro/);
+  });
+
+  it('la de Equipos propios se reconoce como Equipos propios', async () => {
+    await E.recibir(db, [{ nombre: 'ExportXls(11).xlsx', datos: existencia([...EP, ...CLARO_POCOS.map(([c, n]) => [c, n, 30] as [string, string, number]), ...OTROS_EP.slice(2)]) }], {});
+    expect(ultimo()).toMatchObject({ estado: 'esperando', modulo: 'ep' });
+  });
+
+  it('la de Accesorios se reconoce como Accesorios', async () => {
+    await E.recibir(db, [{ nombre: 'ExportXls(12).xlsx', datos: existencia([['GAR152', 'ADAPTADOR USB-C 20W', 48], ['CAB237', 'CABLE USB TIPO C', 81]]) }], {});
+    expect(ultimo()).toMatchObject({ estado: 'esperando', modulo: 'acc' });
+  });
+
+  it('si no se parece claramente a ninguna, no adivina', async () => {
+    await E.recibir(db, [{ nombre: 'ExportXls(13).xlsx', datos: existencia([...EP.slice(0, 5), ['9999', 'OTRA COSA', 500]]) }], {});
+    expect(ultimo().estado).toBe('error');
+    expect(ultimo().mensaje).toMatch(/No se sabe de qué módulo es/);
+  });
+});

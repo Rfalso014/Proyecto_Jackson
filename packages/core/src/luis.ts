@@ -172,6 +172,67 @@ export function movsAceptados(ctx: Contexto, modelos: Modelo[], acc: TrasladoAce
   });
 }
 
+/* ---------------- devolver a Claro ----------------
+   Un equipo de consignación por vencer se devuelve a una oficina central de Claro (Santiago o Santo Domingo).
+   Las oficinas son tiendas «especiales» (no venden, no reciben compra ni sugerencias): por ahora SIMULADAS,
+   con una ubicación aproximada. Cada devolución es un IMEI; sale en la Ruta y va a Luis con los IMEI en la nota. */
+export const OFICINAS_CLARO = [
+  { erp: 'OFICINA CLARO SANTIAGO', corto: 'Oficina Claro Santiago', zona: 'Norte' as const, ciudad: 'Santiago', lat: 19.4517, lng: -70.6970 },
+  { erp: 'OFICINA CLARO SANTO DOMINGO', corto: 'Oficina Claro Santo Domingo', zona: 'Metro' as const, ciudad: 'Santo Domingo', lat: 18.4870, lng: -69.9400 },
+];
+export const esOficinaClaro = (erp?: string | null) => !!erp && OFICINAS_CLARO.some(o => o.erp === erp.trim().toUpperCase());
+export const NOTA_DEVOLUCION = 'Devolver a Claro (por vencer)';
+
+export interface DevolucionClaro { imei: string; codigo: string; modelo: string | null; de: number; a: number; quedan: number | null; creado?: string }
+
+/** La oficina de Claro más cercana a una tienda (por la ruta; si no hay ruta guardada, en línea recta). */
+export function oficinaMasCercana(ctx: Contexto, deIdx: number): number {
+  const ofs = ctx.tiendas.map((t, i) => esOficinaClaro(t.erp) ? i : -1).filter(i => i >= 0);
+  if (!ofs.length || deIdx < 0) return -1;
+  return ofs.reduce((mejor, i) => ctx.ruta(deIdx, i).km < ctx.ruta(deIdx, mejor).km ? i : mejor);
+}
+
+/** Las devoluciones como filas para Luis: una por modelo, tienda y oficina, con los IMEI en la nota. */
+export function sugerenciasDeDevoluciones(tiendas: Tienda[], ds: DevolucionClaro[]): SugerenciaLuis[] {
+  const porId = new Map(tiendas.map(t => [t.id, t]));
+  const grupos = new Map<string, { d: Tienda; a: Tienda; x: DevolucionClaro; imeis: string[] }>();
+  for (const x of ds) {
+    const d = porId.get(x.de), a = porId.get(x.a);
+    if (!d || !a) continue;
+    const k = `${x.codigo}|${d.id}|${a.id}`, g = grupos.get(k);
+    if (g) g.imeis.push(x.imei); else grupos.set(k, { d, a, x, imeis: [x.imei] });
+  }
+  return [...grupos.values()].map(({ d, a, x, imeis }) => ({
+    codigo: x.codigo, desde: d.erp, hacia: a.erp, cantidad: Math.min(LUIS_MAX_CANTIDAD, imeis.length),
+    ...(x.modelo ? { modelo: x.modelo.slice(0, 200) } : {}),
+    nota: `${NOTA_DEVOLUCION} · IMEI ${imeis.join(', ')}`.slice(0, LUIS_MAX_NOTA),
+  }));
+}
+
+/* ---------------- la Ruta de Jackson: los tres módulos juntos ----------------
+   Una sola lista (la arma el servidor) para la Ruta y para «Enviar a Luis»: así lo que ves es lo que le llega. */
+export interface ItemRuta {
+  modulo: Modulo; tipo: 'traslado' | 'pedido' | 'devolucion';
+  codigo: string; nombre: string; color: string; hex: string;
+  de: number; a: number;                 // id de tienda
+  cantidad: number;
+  modeloLuis: string | null; nota: string | null;   // como va a Luis
+  imei?: string;                          // solo en devoluciones
+}
+
+/** La lista de la Ruta en el formato de Luis: traslados y compra tal cual; las devoluciones juntas por modelo con los IMEI en la nota. */
+export function sugerenciasDeRuta(tiendas: Tienda[], items: ItemRuta[]): SugerenciaLuis[] {
+  const porId = new Map(tiendas.map(t => [t.id, t]));
+  const filas: SugerenciaLuis[] = items.filter(i => i.tipo !== 'devolucion').flatMap(i => {
+    const d = porId.get(i.de), a = porId.get(i.a);
+    if (!d || !a || !(i.cantidad > 0)) return [];
+    return [{ codigo: i.codigo, desde: d.erp, hacia: a.erp, cantidad: Math.min(LUIS_MAX_CANTIDAD, Math.round(i.cantidad)),
+      ...(i.modeloLuis ? { modelo: i.modeloLuis.slice(0, 200) } : {}), ...(i.nota ? { nota: i.nota.slice(0, LUIS_MAX_NOTA) } : {}) }];
+  });
+  const devs: DevolucionClaro[] = items.filter(i => i.tipo === 'devolucion' && i.imei).map(i => ({ imei: i.imei!, codigo: i.codigo, modelo: i.modeloLuis, de: i.de, a: i.a, quedan: null }));
+  return unirSugerencias([...filas, ...sugerenciasDeDevoluciones(tiendas, devs)]);
+}
+
 /* ---------------- la ruta de Luis (GET /mover) ----------------
    La ruta la calcula la web de Luis: es la única, la que ven Luis, Jackson y Carlos. Aquí solo se lee. */
 export interface ItemRutaLuis { traslado_id: string | number; imei: string | null; imeis?: string[]; modelo: string; cantidad: number; origen: string; quien?: string; hacia?: string; desde?: string }

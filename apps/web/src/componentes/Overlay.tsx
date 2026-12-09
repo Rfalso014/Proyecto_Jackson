@@ -147,13 +147,15 @@ function PreciosModelo({ g }: { g: Modelo }) {
 }
 
 /* ---------------- Sección 1: Repartir por tiendas ("Enviar" se puede escribir desde el inicio) ---------------- */
-const FILTROS: [string, string, (e: string, q: number) => boolean][] = [
+/** [clave, texto, pasa(estado de la tienda, cuánto recibe, vencidos + por vencer en esa tienda)] */
+const FILTROS: [string, string, (e: string, q: number, venc: number) => boolean][] = [
   ['todas', 'Todas', () => true],
   ['reciben', 'Reciben', (_e, q) => q > 0],
   ['quiebre', 'En quiebre', e => e === 'quiebre'],
   ['porq', 'Por quebrarse', e => e === 'porq'],
   ['parado', 'Parados', e => e === 'parado' || e === 'inactiva'],
   ['ok', 'Bien', e => e === 'ok'],
+  ['vencer', 'Por vencer', (_e, _q, venc) => venc > 0],
 ];
 const ORDEN: Record<string, number> = { quiebre: 0, porq: 1, ok: 2, parado: 3, inactiva: 4, almacen: 5, especial: 6, vacio: 7 };
 
@@ -169,8 +171,14 @@ function SeccionRepartir({ g }: { g: Modelo }) {
   const multi = g.variantes.length > 1, defecto = origenPorDefecto(modulo);
   const todas = c.porTienda.filter(x => !x.t.especial && (x.t.activa || x.t.zona === 'Almacén' || x.e > 0));
   const pasa = FILTROS.find(f => f[0] === filtro)![2];
+  // equipos de este color vencidos o por vencer en cada tienda (reporte de consignación de Luis; solo se mira, no se envía nada)
+  const venc = useVencimientosLuis();
+  const vz = venc.porCodigo.get(String(v.codigo).trim());
+  const vzDe = (t: Tienda) => vz?.tiendas.find(x => x.tienda.toUpperCase() === t.erp.toUpperCase());
+  const nVenc = (t: Tienda) => { const x = vzDe(t); return x ? x.vencidos + x.porVencer : 0; };
+  const conVenc = !!vz;
   // orden fijo (no por "Enviar") para que la fila no salte mientras escribes
-  const filas = todas.filter(x => pasa(x.estado, r[x.i] || 0)).sort((a, b) => ORDEN[a.estado] - ORDEN[b.estado] || b.v - a.v);
+  const filas = todas.filter(x => pasa(x.estado, r[x.i] || 0, nVenc(x.t))).sort((a, b) => ORDEN[a.estado] - ORDEN[b.estado] || b.v - a.v);
   const sum = (k: 'v' | 'e') => filas.reduce((a, x) => a + x[k], 0), tv = sum('v'), te = sum('e'), tq = filas.reduce((a, x) => a + (r[x.i] || 0), 0);
   // todos los colores, en las mismas tiendas
   const cTodos = useMemo(() => calcModelo(ctx, g), [ctx, g]);
@@ -180,11 +188,6 @@ function SeccionRepartir({ g }: { g: Modelo }) {
   // traslados de este color (los de «Sugerencias de traslado»): a cada tienda le dice de dónde le llega o a dónde sale
   const movs = useMemo(() => trasladosModelo(ctx, g).filter(m => m.q > 0), [ctx, g]);
   const movsColor = movs.filter(m => m.codigo === v.codigo);
-  // equipos de este color vencidos o por vencer en cada tienda (reporte de consignación de Luis; solo se mira, no se envía nada)
-  const venc = useVencimientosLuis();
-  const vz = venc.porCodigo.get(String(v.codigo).trim());
-  const vzDe = (t: Tienda) => vz?.tiendas.find(x => x.tienda.toUpperCase() === t.erp.toUpperCase());
-  const conVenc = !!vz;
 
   return (<>
     <div className="flex items-center gap-3 flex-wrap">
@@ -197,8 +200,10 @@ function SeccionRepartir({ g }: { g: Modelo }) {
       {lineas[v.codigo]?.reparto ? <><span className="badge badge-primary badge-soft badge-sm" title="Si cambias «Comprar», se reparte entre estas mismas tiendas">reparto tuyo</span>
         <button className="btn btn-ghost btn-xs border border-base-300 editable" onClick={() => setLineas(L => sinRepartoManual(v.codigo, L))}>Volver al reparto sugerido</button></>
         : q > 0 && <span className="badge badge-ghost badge-sm">reparto sugerido</span>}
-      <div className="ml-auto flex flex-wrap gap-1.5">{FILTROS.map(([k, txt, f]) => { const n = todas.filter(x => f(x.estado, r[x.i] || 0)).length; return (
-        <button key={k} onClick={() => setFiltro(k)} disabled={k !== 'todas' && !n} className={`btn btn-xs rounded-full ${filtro === k ? 'btn-primary' : 'btn-ghost border border-base-300'}`}>
+      <div className="ml-auto flex flex-wrap gap-1.5">{FILTROS.map(([k, txt, f]) => { const n = todas.filter(x => f(x.estado, r[x.i] || 0, nVenc(x.t))).length; return (
+        <button key={k} onClick={() => setFiltro(k)} disabled={k !== 'todas' && !n}
+          title={k === 'vencer' ? (n ? 'Tiendas con equipos de este color vencidos o por vencer (reporte de consignación de Luis)' : venc.conectado ? 'Ninguna tienda tiene equipos de este color vencidos o por vencer, según el reporte de consignación de Luis' : 'Sin conexión con la web de Luis') : undefined}
+          className={`btn btn-xs rounded-full ${filtro === k ? 'btn-primary' : 'btn-ghost border border-base-300'} ${k === 'vencer' && n && filtro !== k ? 'text-error' : ''}`}>
           {txt} <span className="opacity-70 num">{n}</span></button>); })}</div>
     </div>
     {vz && <div role="alert" className="alert alert-soft alert-error mt-3 text-sm py-2">

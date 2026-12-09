@@ -2,17 +2,21 @@
    Entra lo que tú pones: lo que compras (sale del almacén según el reparto) y lo que aceptaste en «Mover». Ninguna sugerencia.
    El orden lo calcula planearRuta (core/ruta.ts) con las distancias por carretera entre tiendas. */
 import { useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import type { ItemRuta } from '@baldera/core/luis';
 import { claveTraslado, fmt, fmtKm, fmtMin, type Traslado } from '@baldera/core/calculo';
-import { titulo } from '@baldera/core/colores';
 import { NOMBRE_ZONA, planearRuta, zonaDeEncargo, type PlanRuta, type ZonaRuta } from '@baldera/core/ruta';
-import { MODULOS, type Contexto, type Modelo, type Tienda } from '@baldera/core/tipos';
+import { type Contexto, type Modulo, type Tienda } from '@baldera/core/tipos';
 import { api } from '../api.ts';
-import { repartoDe, useEstado, type Lineas } from '../estado.ts';
+import { useEstado } from '../estado.ts';
 import { MapaRecorrido, type PuntoRecorrido } from './MapaRuta.tsx';
 import { Ico } from './ui.tsx';
 
-/** Algo que se lleva en la ruta: un traslado entre tiendas o una entrega del pedido (del almacén a una tienda). */
-export type Mov = { g: Modelo; m: Traslado; pedido?: boolean };
+/** Algo que se lleva en la ruta (de cualquiera de los tres módulos): un traslado entre tiendas, una entrega del pedido
+ *  (del almacén a una tienda) o un equipo por vencer que se devuelve a una oficina de Claro (dev: uno por IMEI). */
+export type Mov = { m: Traslado; modulo: Modulo; nombre: string; pedido?: boolean; dev?: { imei: string } };
+const nombreDeMov = (x: Mov) => x.dev ? `${x.nombre} · IMEI ${x.dev.imei}` : x.nombre;
+const ETIQ_MODULO: Record<Modulo, string> = { claro: 'Claro', ep: 'Propios', acc: 'Accesorios' };
 export type Ajustes = { salida: string; espera: number; volver: boolean };
 const ORDEN_ZONAS: ZonaRuta[] = ['Norte', 'Metro', 'Entre'];
 
@@ -21,27 +25,18 @@ function leerAjustes(): Ajustes {
   try { const { salida, espera, volver } = { ...base, ...JSON.parse(localStorage.getItem('ruta-ajustes-2') || '{}') }; return { salida, espera, volver }; } catch { return base; }
 }
 
+export const claveMov = (T: Tienda[], x: Mov) => x.dev ? `d|${x.dev.imei}` : `${x.modulo}|${x.pedido ? 'p|' : ''}${claveTraslado(x.m.codigo, T[x.m.de].id, T[x.m.a].id)}`;
 
-export const claveMov = (T: Tienda[], x: Mov) => (x.pedido ? 'p|' : '') + claveTraslado(x.m.codigo, T[x.m.de].id, T[x.m.a].id);
-
-/* Lo que entra en la ruta: lo que aceptaste y, si lo pides, las entregas del pedido (lo comprado sale del almacén hacia
-   cada tienda según el reparto). */
-export function armarLista(p: { movs: Mov[]; lineas: Lineas; modelos: { g: Modelo }[]; ctx: Contexto }): Mov[] {
-  const { ctx, lineas } = p, T = ctx.tiendas, almacen = T.findIndex(t => t.zona === 'Almacén');
-  const vistos = new Set<string>(), out: Mov[] = [];
-  const meter = (x: Mov) => { const k = claveMov(T, x); if (!vistos.has(k)) { vistos.add(k); out.push(x); } };
-  p.movs.forEach(meter);
-  if (almacen >= 0) for (const l of Object.values(lineas)) {
-    if (l.cantidad <= 0) continue;
-    const g = p.modelos.find(x => x.g.variantes.some(v => v.codigo === l.codigo))?.g; if (!g) continue;
-    const v = g.variantes.find(x => x.codigo === l.codigo)!;
-    for (const [i, q] of Object.entries(repartoDe(ctx, g, l.codigo, lineas))) {
-      const a = +i; if (q <= 0 || a === almacen) continue;
-      const r = ctx.ruta(almacen, a);
-      meter({ g, pedido: true, m: { codigo: l.codigo, color: v.color, hex: v.hex, de: almacen, a, q, sugerido: q, km: r.km, min: r.min, real: r.real, motivo: 'Pedido', destino: 'ok' } });
-    }
-  }
-  return out;
+/** Lo que entra en la ruta, de los tres módulos (lo arma el servidor; es lo mismo que va a Luis). */
+export function movsDeRuta(ctx: Contexto, items: ItemRuta[]): Mov[] {
+  return items.flatMap(i => {
+    const de = ctx.tiendas.findIndex(t => t.id === i.de), a = ctx.tiendas.findIndex(t => t.id === i.a);
+    if (de < 0 || a < 0 || !(i.cantidad > 0)) return [];
+    const r = ctx.ruta(de, a);
+    return [{ modulo: i.modulo, nombre: i.nombre, pedido: i.tipo === 'pedido', ...(i.tipo === 'devolucion' && i.imei ? { dev: { imei: i.imei } } : {}),
+      m: { codigo: i.codigo, color: i.color, hex: i.hex, de, a, q: i.cantidad, sugerido: i.cantidad, km: r.km, min: r.min, real: r.real,
+        motivo: i.tipo === 'pedido' ? 'Pedido' : i.tipo === 'devolucion' ? 'Devolver a Claro' : i.nota ?? '', destino: 'ok' } } satisfies Mov];
+  });
 }
 
 const reloj = (m: number) => { const r = Math.round(m); return `${Math.floor(r / 60) % 24}:${String(r % 60).padStart(2, '0')}`; };
@@ -53,9 +48,9 @@ interface PasoHoja { n: number; tienda: number; llega: number; min: number; km: 
 /** Botón «Enviar a Luis» de la ruta (solo si la web de Luis está configurada). */
 export interface EnvioLuisRuta { enviar: () => void; enviando: boolean; conectado: boolean; error: string | null; total: number; ultimo: { ok: boolean; cuando: string; filas: number; mensaje?: string | null } | null }
 
-/** movs: lo que aceptaste en este módulo (sin lo que Luis ya marcó hecho). */
-export function RutaTraslados({ movs, luis }: { movs: Mov[]; luis?: EnvioLuisRuta }) {
-  const { modulo, ctx, modelos, lineas } = useEstado();
+/** La Ruta junta los tres módulos (Claro, Equipos propios y Accesorios). hecho: traslados que Luis ya marcó hechos (no van). */
+export function RutaTraslados({ hecho, luis }: { hecho?: (m: Traslado) => boolean; luis?: EnvioLuisRuta }) {
+  const { modulo, ctx } = useEstado();
   const T = ctx.tiendas;
   const clave = (x: Mov) => claveMov(T, x);
   const almacen = T.findIndex(t => t.zona === 'Almacén');
@@ -67,7 +62,9 @@ export function RutaTraslados({ movs, luis }: { movs: Mov[]; luis?: EnvioLuisRut
   const [extras, setExtras] = useState<Partial<Record<ZonaRuta, number[]>>>({});
   const [bajando, setBajando] = useState(false);
 
-  const todos = useMemo(() => armarLista({ movs, lineas, modelos, ctx }), [movs, lineas, modelos, ctx]);
+  // todo lo de los tres módulos: lo aceptado, lo que compras y lo que devuelves a Claro (lo mismo que va a Luis)
+  const qRuta = useQuery({ queryKey: ['ruta', ctx.cob], queryFn: () => api.ruta(ctx.cob) });
+  const todos = useMemo(() => movsDeRuta(ctx, qRuta.data ?? []).filter(x => x.pedido || x.dev || !hecho?.(x.m)), [ctx, qRuta.data, hecho]);
 
   const porZona = new Map<ZonaRuta, Mov[]>();
   for (const x of todos) { const z = zonaDeEncargo(T, x.m); porZona.set(z, [...(porZona.get(z) ?? []), x]); }
@@ -103,11 +100,11 @@ export function RutaTraslados({ movs, luis }: { movs: Mov[]; luis?: EnvioLuisRut
   const aproximados = plan.paradas.some(p => !p.real) || (plan.vuelta && !plan.vuelta.real);
 
 
-  const nombreMov = (x: Mov) => `${titulo(x.g.nombre)} ${x.m.color}`;
-  const deDonde = (x: Mov) => x.pedido ? 'del pedido' : 'de ' + T[x.m.de].corto;
-  const paraDonde = (x: Mov) => (x.pedido ? 'del pedido, ' : '') + 'para ' + T[x.m.a].corto;
-  const cuenta = (xs: Mov[]) => { const e = xs.filter(x => x.pedido).length, t = xs.length - e;
-    return [t ? `${t} traslado${t === 1 ? '' : 's'}` : '', e ? `${e} entrega${e === 1 ? '' : 's'} del pedido` : ''].filter(Boolean).join(' · ') || 'nada'; };
+  const nombreMov = nombreDeMov;
+  const deDonde = (x: Mov) => x.pedido ? 'del pedido' : 'de ' + T[x.m.de].corto + (x.dev ? ' · devolución a Claro' : '');
+  const paraDonde = (x: Mov) => (x.pedido ? 'del pedido, ' : '') + 'para ' + T[x.m.a].corto + (x.dev ? ' · devolver a Claro (por vencer)' : '');
+  const cuenta = (xs: Mov[]) => { const e = xs.filter(x => x.pedido).length, d = xs.filter(x => x.dev).length, t = xs.length - e - d;
+    return [t ? `${t} traslado${t === 1 ? '' : 's'}` : '', e ? `${e} entrega${e === 1 ? '' : 's'} del pedido` : '', d ? `${d} a devolver a Claro` : ''].filter(Boolean).join(' · ') || 'nada'; };
   const opcionesSalida = T.map((t, i) => ({ t, i })).filter(({ t }) => t.lat != null && !t.especial)
     .sort((a, b) => (a.t.zona === 'Almacén' ? -1 : 0) - (b.t.zona === 'Almacén' ? -1 : 0) || a.t.corto.localeCompare(b.t.corto));
   const tiendasExtra = opcionesSalida.filter(({ i }) => i !== inicio && !extrasZona.includes(i) && (zona === 'Entre' || (T[i].zona === 'Metro') === (zona === 'Metro')));
@@ -127,23 +124,23 @@ export function RutaTraslados({ movs, luis }: { movs: Mov[]; luis?: EnvioLuisRut
   const enlacesMaps = useMemo(() => enlacesGoogleMaps(recorrido.map(i => T[i])), [recorrido.join(',')]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ---------- salidas: Excel e impresión ---------- */
-  const encabezado = ['Parada', 'Tienda', 'Llega', 'Min. desde la anterior', 'Km', 'Qué hacer', 'Cant.', 'Modelo y color', 'De / para'];
+  const encabezado = ['Parada', 'Tienda', 'Llega', 'Min. desde la anterior', 'Km', 'Qué hacer', 'Cant.', 'Módulo', 'Modelo y color', 'De / para'];
   const filasHoja = (): (string | number)[][] => {
     const f: (string | number)[][] = [];
-    if (inicio != null && pasos[0]?.tienda !== inicio) f.push(['Salida', T[inicio].erp, reloj(salida), '', '', 'Sale', '', '', '']);
+    if (inicio != null && pasos[0]?.tienda !== inicio) f.push(['Salida', T[inicio].erp, reloj(salida), '', '', 'Sale', '', '', '', '']);
     for (const p of pasos) {
       const cab = [p.n, T[p.tienda].erp, reloj(p.llega), Math.round(p.min), +p.km.toFixed(1)];
       const acciones: (string | number)[][] = [
-        ...p.deja.map(x => ['Dejar', x.m.q, nombreMov(x), deDonde(x)]),
-        ...p.recoge.map(x => ['Recoger', x.m.q, nombreMov(x), paraDonde(x)]),
+        ...p.deja.map(x => ['Dejar', x.m.q, ETIQ_MODULO[x.modulo], nombreMov(x), deDonde(x)]),
+        ...p.recoge.map(x => ['Recoger', x.m.q, ETIQ_MODULO[x.modulo], nombreMov(x), paraDonde(x)]),
       ];
-      if (!acciones.length) acciones.push(['Parada extra', '', '', '']);
+      if (!acciones.length) acciones.push(['Parada extra', '', '', '', '']);
       acciones.forEach((a, k) => f.push([...(k ? ['', '', '', '', ''] : cab), ...a]));
     }
-    if (plan.vuelta && inicio != null && pasos[pasos.length - 1]?.tienda !== inicio) f.push(['Fin', T[inicio].erp, reloj(fin), Math.round(plan.vuelta.min), +plan.vuelta.km.toFixed(1), 'Llega', '', '', '']);
+    if (plan.vuelta && inicio != null && pasos[pasos.length - 1]?.tienda !== inicio) f.push(['Fin', T[inicio].erp, reloj(fin), Math.round(plan.vuelta.min), +plan.vuelta.km.toFixed(1), 'Llega', '', '', '', '']);
     return f;
   };
-  const tituloHoja = `${NOMBRE_ZONA[zona]} · ${MODULOS[modulo]} · ${new Date().toLocaleDateString('es-DO')} · ${pasos.length} paradas · ${fmtMin(plan.min)} manejando (${fmtKm(plan.km)})`;
+  const tituloHoja = `${NOMBRE_ZONA[zona]} · Claro, Equipos propios y Accesorios · ${new Date().toLocaleDateString('es-DO')} · ${pasos.length} paradas · ${fmtMin(plan.min)} manejando (${fmtKm(plan.km)})`;
   const bajarExcel = async () => {
     setBajando(true);
     try {
@@ -157,7 +154,7 @@ export function RutaTraslados({ movs, luis }: { movs: Mov[]; luis?: EnvioLuisRut
   if (!zonas.length) return (
     <div className="space-y-3">
       <div className="rounded-box border border-base-300 p-10 text-center opacity-70">
-        Todavía no hay nada tuyo que llevar en {MODULOS[modulo]}. En la ruta entra lo que compras (con su reparto a las tiendas) y lo que aceptas en «Mover».</div>
+        Todavía no hay nada que llevar. En la ruta entra, de Claro, Equipos propios y Accesorios: lo que compras (con su reparto a las tiendas), lo que aceptas en «Mover» y los equipos por vencer que mandas a devolver a Claro.</div>
       {luis && luis.total > 0 && <BotonLuis luis={luis} />}
     </div>);
 
@@ -218,7 +215,7 @@ export function RutaTraslados({ movs, luis }: { movs: Mov[]; luis?: EnvioLuisRut
           : <Kpi t="Te ahorras" v="—" s="Con estos traslados no hay un orden más corto" />}
       </section>
 
-      <p className="text-xs opacity-60 -mt-1">Entra lo que compras (sale del almacén según el reparto) y lo que aceptaste en «Mover»: ninguna sugerencia. Toca una parada para verla en el mapa.</p>
+      <p className="text-xs opacity-60 -mt-1">Junta <b>los tres módulos</b> (Claro, Equipos propios y Accesorios): lo que compras (sale del almacén según el reparto), lo que aceptaste en «Mover» y los equipos por vencer que devuelves a Claro. Es lo mismo que le llega a Luis. Toca una parada para verla en el mapa.</p>
 
       <div className="grid lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] gap-5">
         {/* ===== hoja de ruta ===== */}
@@ -297,7 +294,7 @@ function BotonLuis({ luis }: { luis: EnvioLuisRuta }) {
   return (
     <div className="flex flex-col">
       <button className="btn btn-sm btn-success" disabled={luis.enviando || !luis.conectado} onClick={luis.enviar}
-        title={luis.conectado ? 'Manda a la web de Luis lo mismo que ves en la Ruta, de todos los módulos: lo que compras (del almacén a cada tienda) y lo que aceptaste en «Mover». Reemplaza lo que le enviaste antes.' : `Sin conexión con la web de Luis${luis.error ? ': ' + luis.error : ''}`}>
+        title={luis.conectado ? 'Manda a la web de Luis lo mismo que ves en la Ruta, de todos los módulos: lo que compras (del almacén a cada tienda), lo que aceptaste en «Mover» y los equipos que devuelves a Claro. Reemplaza lo que le enviaste antes.' : `Sin conexión con la web de Luis${luis.error ? ': ' + luis.error : ''}`}>
         {luis.enviando ? <span className="loading loading-spinner loading-xs" /> : <Ico n="upload" className="w-4 h-4" />}Enviar a Luis</button>
       <span className={`text-[11px] mt-0.5 ${!luis.conectado || (luis.ultimo && !luis.ultimo.ok) ? 'text-error' : 'opacity-60'}`} title={luis.ultimo?.mensaje || undefined}>
         {!luis.conectado ? 'Sin conexión con Luis'
@@ -341,8 +338,14 @@ function RecogePedido({ xs, T }: { xs: Mov[]; T: Tienda[] }) {
         <span className="text-xs opacity-60 group-open:hidden">ver detalle ▾</span><span className="text-xs opacity-60 hidden group-open:inline">ocultar ▴</span>
       </summary>
       <ul className="mt-1 ml-[5.5rem] space-y-0.5">{xs.map((x, k) => (
-        <li key={k} className="flex items-center gap-2 text-xs"><b className="num">{x.m.q}</b><span className="swatch" style={{ background: x.m.hex }} />{titulo(x.g.nombre)} {x.m.color}<span className="opacity-60">para {T[x.m.a].corto}</span></li>))}</ul>
+        <li key={k} className="flex items-center gap-2 text-xs"><b className="num">{x.m.q}</b><span className="swatch" style={{ background: x.m.hex }} /><EtiquetaModulo x={x} />{x.nombre}<span className="opacity-60">para {T[x.m.a].corto}</span></li>))}</ul>
     </details>);
+}
+
+/** De qué módulo es lo que se lleva (la ruta junta los tres). */
+function EtiquetaModulo({ x }: { x: Mov }) {
+  if (x.dev) return <span className="badge badge-xs badge-warning" title="Equipo por vencer: se devuelve a una oficina de Claro">Devolver a Claro</span>;
+  return <span className={`badge badge-xs border-0 ${x.modulo === 'claro' ? 'bg-error/15 text-error' : x.modulo === 'ep' ? 'bg-info/15 text-info' : 'bg-secondary/15 text-secondary'}`}>{ETIQ_MODULO[x.modulo]}</span>;
 }
 
 function TramoRuta({ min, km, real }: { min: number; km: number; real: boolean }) {
@@ -357,8 +360,9 @@ function Accion({ tipo, x, otra }: { tipo: 'recoge' | 'deja'; x: Mov; otra: stri
   return (
     <div className="flex items-center gap-2 mt-1.5 text-sm flex-wrap">
       <span className={`badge badge-sm font-bold w-20 justify-center ${tipo === 'recoge' ? 'bg-warning/15 text-warning border-0' : 'bg-success/15 text-success border-0'}`}>{tipo === 'recoge' ? '↑ Recoge' : '↓ Deja'}</span>
-      <b className="num text-base">{x.m.q}</b><span className="swatch" style={{ background: x.m.hex }} title={x.m.color} />
-      <span>{titulo(x.g.nombre)} {x.m.color}</span><span className="text-xs opacity-60">{otra}</span>
+      <b className="num text-base">{x.m.q}</b>{!x.dev && <span className="swatch" style={{ background: x.m.hex }} title={x.m.color} />}
+      <EtiquetaModulo x={x} />
+      <span>{nombreDeMov(x)}</span><span className="text-xs opacity-60">{otra}</span>
     </div>);
 }
 

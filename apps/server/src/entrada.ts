@@ -9,7 +9,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameS
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { moduloDeExistencia, tipoDeReporte, type Modulo } from '@baldera/core';
+import { leerReporte, moduloDeExistencia, parecido, tipoDeReporte, type Modulo } from '@baldera/core';
 import type { Db } from './db.ts';
 import * as D from './datos.ts';
 import * as P from './precios.ts';
@@ -105,6 +105,42 @@ function archivar(ruta: string, tipo: Tipo, modulo?: Modulo | null) {
   return mover(ruta, join(PROCESADOS, String(d.getFullYear()), p(d.getMonth() + 1), nombre));
 }
 
+/** De qué módulo es una existencia que llegó sin decirlo (p. ej. «ExportXls(5).xlsx», tal como sale del ERP).
+ *  1) Se compara con la última existencia cargada de cada módulo: si se parece mucho más a una, es de ese módulo.
+ *     (La de Claro y la de Equipos propios traen los mismos artículos «EP»; por eso no basta con mirar los nombres.)
+ *  2) Si todavía no hay con qué comparar: solo «EP» → Equipos propios; sin «EP» → Claro o Accesorios según en qué módulo
+ *     ya se conocen sus artículos. Si no está claro, no se adivina. */
+async function moduloAdivinado(db: Db, datos: Uint8Array): Promise<{ modulo: Modulo | null; vacia: boolean; porque: string }> {
+  let nueva: ReturnType<typeof leerReporte>;
+  try { nueva = leerReporte(datos); } catch { return { modulo: null, vacia: false, porque: 'no se pudo leer.' }; }
+  if (!nueva.filas.length) return { modulo: null, vacia: true, porque: '' };
+  const pct = (x: number) => `${Math.round(x * 100)} %`;
+
+  const ultimas = await db.q<{ modulo: Modulo; archivo_existencia: Uint8Array; creado: string }>(
+    `select distinct on (modulo) modulo, archivo_existencia, creado from cargas where archivo_existencia is not null order by modulo, creado desc`);
+  const notas: { modulo: Modulo; p: number }[] = [];
+  for (const u of ultimas) { try { notas.push({ modulo: u.modulo, p: parecido(nueva, leerReporte(u.archivo_existencia)) }); } catch { /* una carga vieja que no se lee */ } }
+  notas.sort((a, b) => b.p - a.p);
+  const [mejor, segunda] = notas;
+  if (mejor && mejor.p >= 0.6 && mejor.p - (segunda?.p ?? 0) >= 0.15)
+    return { modulo: mejor.modulo, vacia: false, porque: `se parece ${pct(mejor.p)} a la última de ${NOMBRE_MOD[mejor.modulo]}${segunda ? ` (y ${pct(segunda.p)} a la de ${NOMBRE_MOD[segunda.modulo]})` : ''}.` };
+
+  const g = moduloDeExistencia(datos);
+  if (g.ep && !g.otros) return { modulo: 'ep', vacia: false, porque: `todos sus artículos son «EP» (${g.ep}).` };
+  const dudas = notas.length ? `se parece casi igual a la última de ${notas.slice(0, 2).map(n => `${NOMBRE_MOD[n.modulo]} (${pct(n.p)})`).join(' y de ')}` : '';
+  if (g.ep) return { modulo: null, vacia: false, porque: `trae ${g.ep} artículos «EP» y ${g.otros} que no lo son, y así viene tanto la de Claro como la de Equipos propios${dudas ? `; además ${dudas}` : ''}.` };
+  // sin «EP»: Claro o Accesorios, según en qué módulo ya se conocen sus artículos
+  const codigos = [...new Set(nueva.filas.map(f => f.codigo))];
+  const n = { claro: 0, acc: 0 };
+  for (const r of await db.q<{ modulo: string; n: number }>(
+    `select modulo, count(distinct codigo)::int as n from articulos where modulo in ('claro', 'acc') and codigo = any($1::text[]) group by modulo`, [codigos]))
+    if (r.modulo === 'claro' || r.modulo === 'acc') n[r.modulo] = r.n;
+  const conocidos = n.claro + n.acc;
+  const m = !conocidos ? null : n.claro >= conocidos * 0.8 ? 'claro' : n.acc >= conocidos * 0.8 ? 'acc' : null;
+  if (m) return { modulo: m, vacia: false, porque: `no trae «EP» y ${n[m]} de sus ${codigos.length} artículos ya estaban en ${NOMBRE_MOD[m]}.` };
+  return { modulo: null, vacia: false, porque: `no trae artículos «EP» y ${conocidos ? `sus artículos están tanto en Claro (${n.claro}) como en Accesorios (${n.acc})` : 'ninguno de sus artículos se ha cargado antes'}, así que puede ser de Claro o de Accesorios.` };
+}
+
 /** Toma un archivo de la carpeta de entrada. */
 async function procesarArchivo(db: Db, ruta: string) {
   const meta = metaDe(ruta);
@@ -125,10 +161,11 @@ async function procesarArchivo(db: Db, ruta: string) {
   // Si no lo dice el nombre (p. ej. «ExportXls(3).xlsx», tal como sale del ERP), se mira qué artículos trae.
   let nota = '';
   if (!meta.modulo && tipo === 'existencia') {
-    const g = moduloDeExistencia(datos);
-    if (!g.modulo) return aErrores(ruta, `Esta existencia no trae artículos «EP», así que no se sabe si es de Claro o de Accesorios. Ponle en el nombre _claro o _acc (por ejemplo «existencia_claro.xlsx»), o descárgala con el bot.`, { ...meta, tipo });
+    const g = await moduloAdivinado(db, datos);
+    if (g.vacia) return aErrores(ruta, 'Esta existencia está vacía: solo trae los títulos, ningún artículo. Vuelve a sacarla del ERP y revisa los filtros (Marca, Proveedor, Estado, Origen…).', { ...meta, tipo });
+    if (!g.modulo) return aErrores(ruta, `No se sabe de qué módulo es esta existencia: ${g.porque} Ponle en el nombre _claro, _ep o _acc (por ejemplo «existencia_claro.xlsx»), o descárgala con el bot.`, { ...meta, tipo });
     meta.modulo = g.modulo;
-    if (g.otros) nota = ` Trae ${g.ep} artículos «EP» y ${g.otros} de otros (Claro): en Equipos propios solo se usan los «EP».`;
+    nota = ` Se reconoció como ${NOMBRE_MOD[g.modulo]}: ${g.porque}`;
   }
   // unas ventas generales nuevas reemplazan a las que había
   if (tipo === 'ventas' && !meta.modulo) for (const p of pendientes()) if (p.tipo === 'ventas' && !p.modulo) archivar(p.ruta, 'ventas');

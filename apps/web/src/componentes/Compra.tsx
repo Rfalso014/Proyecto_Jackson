@@ -8,7 +8,7 @@ import { api } from '../api.ts';
 import { conOrigen, conTotal, faltaClaro, origenModelo, totalModelo, useEstado } from '../estado.ts';
 import { Ayuda, BadgeEstatus, BadgePrio, Ico } from './ui.tsx';
 import { PopFiltro, describirFiltro, filtroActivo, pasaFiltro, type FiltroCol, type Valor } from './FiltroColumna.tsx';
-import { useVencimientosLuis } from './PorVencerLuis.tsx';
+import { CLAVE_ALERTAS, fechaCorta, useVencimientosLuis } from './PorVencerLuis.tsx';
 
 const RAPIDOS: Record<string, (c: Calculo, g: Modelo, t: number, r: boolean) => boolean> = {
   Todos: () => true,
@@ -26,7 +26,7 @@ const RAPIDOS: Record<string, (c: Calculo, g: Modelo, t: number, r: boolean) => 
 type Col = 'nombre' | 'v' | 'e' | 'prioridad' | 'estatus' | 'sugerido' | 'comprar' | 'origen' | 'desc' | 'revisado';
 const NUMERICAS = new Set<Col>(['v', 'e', 'sugerido', 'comprar']);
 const ORDEN_PRIO = { Urge: 0, Pronto: 1, Baja: 2 } as const;
-const ORDEN_EST = { Reponer: 0, Saludable: 1, Sobrestock: 2, 'Sin mov.': 3, Agotado: 4 } as const;
+const ORDEN_EST = { Quiebre: 0, Reponer: 1, Saludable: 2, Sobrestock: 3, 'Sin mov.': 4, Agotado: 5 } as const;
 
 export function SelectorOrigen({ g, tam = 'select-sm' }: { g: Modelo; tam?: string }) {
   const { modulo, lineas, setLineas } = useEstado();
@@ -51,7 +51,7 @@ function MiniTiendas({ c }: { c: Calculo }) {
   );
 }
 
-export function Compra({ busqueda }: { busqueda: string }) {
+export function Compra({ busqueda, irA }: { busqueda: string; irA: (v: string) => void }) {
   const { modulo, modelos, ctx, lineas, setLineas, abrirModelo, an, aviso, revisados, marcarRevisado } = useEstado();
   const qc = useQueryClient();
   const [rapidoR, setRapido] = useState('Todos');
@@ -78,7 +78,7 @@ export function Compra({ busqueda }: { busqueda: string }) {
   }, [venc.porCodigo, ctx.tiendas]);
   const conVencer = useMemo(() => modelos.filter(({ g }) => vencerDe(g)), [modelos, vencerDe]);
   const rapido = rapidoR === 'Por vencer' && !conVencer.length ? 'Todos' : rapidoR;   // en otro módulo sin equipos por vencer vuelve a «Todos»
-  const rapidos = conVencer.length ? [...Object.keys(RAPIDOS), 'Por vencer'] : Object.keys(RAPIDOS);
+  const rapidos = [...Object.keys(RAPIDOS), ...(modulo === 'claro' ? ['Por vencer'] : [])];   // solo en Claro (consignación, regla de los 45 días); sin equipos así queda apagado y dice por qué
   const TITULOS: Record<Col, string> = { nombre: 'Modelo', v: 'V', e: 'S', prioridad: 'Prioridad', estatus: 'Estatus', sugerido: 'Sugerido', comprar: 'Comprar', origen: modulo === 'claro' ? 'Almacén Claro' : 'Suplidor', desc: 'Descont.', revisado: 'Revisado' };
 
   /** Lo que muestra (d) y el número para ordenar o comparar (n) de cada columna. */
@@ -164,12 +164,16 @@ export function Compra({ busqueda }: { busqueda: string }) {
         </div>
       </section>
 
-      {conVencer.length > 0 && (() => {
+      {modulo === 'claro' && venc.conectado && venc.vencidos + venc.porVencer > 0 && (() => {
         const vs = conVencer.map(({ g }) => vencerDe(g)!), venc0 = vs.reduce((a, x) => a + x.vencidos, 0), por0 = vs.reduce((a, x) => a + x.porVencer, 0);
         return (
           <div role="alert" className="alert alert-soft alert-error mt-4 text-sm">
-            <Ico n="clock" /><span><b>{conVencer.length} {conVencer.length === 1 ? 'modelo tiene' : 'modelos tienen'} equipos vencidos o por vencer en las tiendas</b> ({venc0} vencidos, {por0} por vencer, según el reporte de consignación de Luis{venc.fechaReporte ? ` del ${new Date(venc.fechaReporte).toLocaleDateString('es-DO', { day: 'numeric', month: 'short' })}` : ''}). Antes de comprar más, mira si conviene moverlos.</span>
-            <button className="btn btn-sm" onClick={() => setRapido('Por vencer')}>Ver cuáles</button>
+            <Ico n="clock" /><span>En las tiendas hay <b>{venc.vencidos} teléfonos vencidos y {venc.porVencer} por vencer</b> (reporte de consignación de Luis{venc.fechaReporte ? ` del ${fechaCorta(venc.fechaReporte)}` : ''}).{' '}
+              {conVencer.length ? <>De esta lista, <b>{conVencer.length} {conVencer.length === 1 ? 'modelo' : 'modelos'}</b> ({venc0} vencidos, {por0} por vencer). Antes de comprar más, mira si conviene moverlos.</> : <>Ninguno es de un modelo de esta lista.</>}</span>
+            <div className="flex gap-2">
+              {conVencer.length > 0 && <button className="btn btn-sm" onClick={() => setRapido('Por vencer')}>Ver en esta lista</button>}
+              <button className="btn btn-sm" onClick={() => { sessionStorage.setItem(CLAVE_ALERTAS, 'vencer'); irA('alertas'); }}>Ver todos</button>
+            </div>
           </div>);
       })()}
 
@@ -184,7 +188,9 @@ export function Compra({ busqueda }: { busqueda: string }) {
           <div className="flex items-center gap-2 flex-wrap">
             <span className="opacity-60" title="Usa el ▾ de cada columna para ordenar y filtrar"><Ico n="filter" className="w-4 h-4" /></span>
             {rapidos.filter(k => usaDesc || k !== 'Descontinuados').map(k =>
-              <button key={k} onClick={() => setRapido(k)} className={`btn btn-xs rounded-full ${rapido === k ? 'btn-primary' : 'btn-ghost'} ${k === 'Por vencer' && rapido !== k ? 'text-error' : ''}`}>{k}{k === 'Por vencer' ? ` (${conVencer.length})` : ''}</button>)}
+              <button key={k} onClick={() => setRapido(k)} disabled={k === 'Por vencer' && !conVencer.length}
+                title={k === 'Por vencer' ? (conVencer.length ? 'Modelos con equipos vencidos o por vencer en las tiendas (reporte de consignación de Luis)' : !venc.conectado ? 'Sin conexión con la web de Luis' : 'Ningún modelo de este módulo tiene equipos vencidos o por vencer: el reporte de consignación de Luis no trae estos artículos') : undefined}
+                className={`btn btn-xs rounded-full ${rapido === k ? 'btn-primary' : 'btn-ghost'} ${k === 'Por vencer' && rapido !== k && conVencer.length ? 'text-error' : ''}`}>{k}{k === 'Por vencer' ? ` (${conVencer.length})` : ''}</button>)}
             <div className="ml-auto flex items-center gap-2 text-xs" title="Modelos que ya miraste en este pedido">
               <span className="opacity-70">Revisados <b className="num">{modelos.filter(m => revisados.has(m.g.id)).length}</b> de {modelos.length}</span>
               <div className="w-24 h-1.5 rounded-full bg-base-300 overflow-hidden"><i className="block h-full bg-success" style={{ width: `${modelos.length ? modelos.filter(m => revisados.has(m.g.id)).length / modelos.length * 100 : 0}%` }} /></div>

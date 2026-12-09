@@ -192,7 +192,7 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
                 : vista === 'archivos' ? <Archivos />
                 : vista === 'ajustes' ? <Ajustes />
                 : vista === 'historico' ? <Historico modulo={modulo} cargaVista={cargaVista} verCarga={id => { setCargaVista(id); if (id) setVista('resumen'); }} cob={cob} />
-                : <Compra busqueda={busqueda} />}
+                : <Compra busqueda={busqueda} irA={v => setVista(v as Vista)} />}
               </Suspense>
             </Ctx.Provider>}
 

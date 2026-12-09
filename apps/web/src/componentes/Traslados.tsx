@@ -7,7 +7,7 @@ import { MODULOS, type Modelo } from '@baldera/core/tipos';
 import { api } from '../api.ts';
 import { useEstado } from '../estado.ts';
 import { Cabecera } from './Resumen.tsx';
-import { RutaTraslados, type Mov } from './RutaTraslados.tsx';
+import { RutaTraslados } from './RutaTraslados.tsx';
 import { SinDestino, useSinDestino } from './SinDestino.tsx';
 import { useHechosLuis } from './TrasladosLuis.tsx';
 import { ChipEstado, Ico } from './ui.tsx';
@@ -83,10 +83,13 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
   const viejos = useMemo(() => aceptadosTodos.filter(x => !vigente(x)), [aceptadosTodos, vigente]);
   const movsAcc = useMemo(() => movsAceptados(ctx, modelos.map(x => x.g), aceptadosTodos.filter(x => x.modulo === modulo && vigente(x))), [ctx, modelos, aceptadosTodos, modulo, vigente]);
   const unidadesAcc = movsAcc.reduce((s, x) => s + x.m.q, 0);
+  // equipos por vencer que se devuelven a Claro: van en la Ruta de Claro y a Luis
+  // la Ruta junta los tres módulos (lo aceptado, lo que compras y lo que devuelves a Claro): es lo mismo que va a Luis
+  const qRuta = useQuery({ queryKey: ['ruta', ctx.cob], queryFn: () => api.ruta(ctx.cob) });
+  const nRuta = qRuta.data?.length ?? 0;
   // la Ruta: solo lo aceptado de este módulo (lo que Luis ya marcó hecho se muestra aparte)
-  const movsRuta: Mov[] = useMemo(() => movsAcc.flatMap(({ g, m }) => g && !esHecho(m) ? [{ g, m }] : []), [movsAcc, esHecho]);
   const guardarAcc = async (x: { codigo: string; de: number; a: number; cantidad: number | null; modelo?: string; motivo?: string; modulo?: TrasladoAceptado['modulo'] }) => {
-    try { qc.setQueryData(['aceptados'], await api.aceptar({ modulo, ...x })); }
+    try { qc.setQueryData(['aceptados'], await api.aceptar({ modulo, ...x })); qc.invalidateQueries({ queryKey: ['ruta'] }); }
     catch (e) { aviso('No se pudo guardar: ' + (e as Error).message, 'error'); }
   };
   const aceptar = (g: Modelo, m: Traslado, cantidad: number | null) =>
@@ -102,6 +105,7 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
     try {
       qc.setQueryData(['aceptados'], await api.aceptarVarios(modulo, porAceptar.map(({ g, m }) => ({ codigo: m.codigo, de: ctx.tiendas[m.de].id, a: ctx.tiendas[m.a].id, cantidad: m.q,
         modelo: `${titulo(g.nombre)} ${m.color}`.trim(), motivo: m.motivo || undefined }))));
+      qc.invalidateQueries({ queryKey: ['ruta'] });
       aviso(`Aceptaste ${porAceptar.length} traslados (${u} equipos).`, 'success');
     } catch (e) { aviso('No se pudo aceptar: ' + (e as Error).message, 'error'); }
     finally { setAceptandoTodos(false); }
@@ -113,7 +117,7 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
     const porId = new Map(ctx.tiendas.map(t => [t.id, t]));
     const yaHechos = aceptadosTodos.filter(x => { const d = porId.get(x.de), a = porId.get(x.a); return !!d && !!a && hechos.has(claveLuis(x.codigo, d.erp, a.erp)); });
     const quitar = [...yaHechos, ...viejos.filter(x => !yaHechos.includes(x))];
-    if (aceptadosTodos.length === quitar.length && !Object.values(lineas).some(l => l.cantidad > 0) && !confirm('No hay traslados aceptados pendientes. ¿Quitar todas tus sugerencias en la web de Luis?')) return;
+    if (aceptadosTodos.length === quitar.length && !(qRuta.data ?? []).some(i => i.tipo !== 'traslado') && !confirm('No hay traslados aceptados pendientes. ¿Quitar todas tus sugerencias en la web de Luis?')) return;
     setEnviando(true);
     try {
       for (const x of quitar) qc.setQueryData(['aceptados'], await api.aceptar({ modulo: x.modulo, codigo: x.codigo, de: x.de, a: x.a, cantidad: null }));
@@ -123,7 +127,7 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
         + (quitar.length > yaHechos.length ? ` · ${quitar.length - yaHechos.length} que ya no salen en las sugerencias se quitaron` : '');
       aviso((r.cambiaron === false ? `Luis ya tenía esta misma lista (${r.recibidas} traslados, ${r.equipos} equipos).` : `Enviado a Luis: ${r.recibidas} traslados, ${r.equipos} equipos · ${hora}`) + extra, 'success');
     } catch (e) { aviso('No se pudo enviar a Luis: ' + (e as Error).message, 'error'); }
-    finally { setEnviando(false); qc.invalidateQueries({ queryKey: ['luis'] }); qc.invalidateQueries({ queryKey: ['aceptados'] }); }
+    finally { setEnviando(false); qc.invalidateQueries({ queryKey: ['luis'] }); qc.invalidateQueries({ queryKey: ['aceptados'] }); qc.invalidateQueries({ queryKey: ['ruta'] }); }
   };
   const ultimo = qLuis.data?.ultimoEnvio;
 
@@ -154,7 +158,7 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
 
       <div role="tablist" className="tabs tabs-border">
         <button role="tab" className={`tab ${pestana === 'mover' ? 'tab-active' : ''}`} onClick={() => setPestana('mover')}>Mover <span className="badge badge-sm ml-2">{movs.length}</span></button>
-        <button role="tab" className={`tab ${pestana === 'ruta' ? 'tab-active' : ''}`} onClick={() => setPestana('ruta')}><Ico n="truck" className="w-4 h-4 mr-1.5" />Ruta{movsRuta.length > 0 && <span className="badge badge-sm badge-success ml-2" title="Lo que aceptaste en este módulo: es lo único que va en la ruta">{movsRuta.length}</span>}</button>
+        <button role="tab" className={`tab ${pestana === 'ruta' ? 'tab-active' : ''}`} onClick={() => setPestana('ruta')}><Ico n="truck" className="w-4 h-4 mr-1.5" />Ruta{nRuta > 0 && <span className="badge badge-sm badge-success ml-2" title="Lo que se lleva en la ruta, de los tres módulos: lo aceptado, lo que compras y lo que devuelves a Claro">{nRuta}</span>}</button>
       </div>
 
       {pestana === 'mover' && <section className="grid grid-cols-2 lg:grid-cols-5 gap-3">
@@ -192,8 +196,8 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
         Sugerencias de la web de Jackson con tu reporte del ERP. Solo lo que <b>aceptas</b> entra en la Ruta y va a Luis, al Excel y al correo.
       </div>}
 
-      {pestana === 'ruta' ? <RutaTraslados movs={movsRuta}
-          luis={conLuis ? { enviar: enviarALuis, enviando, conectado: !!qLuis.data?.conectado, error: qLuis.data?.error ?? null, ultimo: ultimo ?? null, total: aceptadosTodos.length - viejos.length } : undefined} />
+      {pestana === 'ruta' ? <RutaTraslados hecho={esHecho}
+          luis={conLuis ? { enviar: enviarALuis, enviando, conectado: !!qLuis.data?.conectado, error: qLuis.data?.error ?? null, ultimo: ultimo ?? null, total: nRuta } : undefined} />
         : filtro === 'sd' ? <SinDestino lista={sinDestino} />
         : filtro === 'elegido' && !nPorTipo.get('elegido') ? <div className="rounded-box border border-base-300 p-10 text-center opacity-70">Todavía no elegiste ninguno. En «Sin destino», pulsa «→ tienda» o «→ Almacén» en un parado.</div>
         : !gruposVista.length ? <div className="rounded-box border border-base-300 p-10 text-center opacity-70">No hay traslados con estos filtros.</div>

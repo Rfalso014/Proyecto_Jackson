@@ -215,12 +215,14 @@ function ConexionLuis() {
           {!e.configurada ? <span className="badge badge-ghost">sin configurar</span> : e.conectado ? <span className="badge badge-success">conectado{e.nombre ? ` · ${e.nombre}` : ''}</span> : <span className="badge badge-warning">sin conexión</span>}
           {e.error && <span className="text-error text-xs">{e.error}</span>}</div>
         <div className="flex gap-2"><span className="opacity-60 w-28">Dirección</span><span className="font-mono text-xs">{e.direccion || '—'}</span></div>
-        <div className="flex gap-2"><span className="opacity-60 w-28">Llave</span><span>{e.conLlave ? 'configurada' : 'no hace falta (la web de Luis está en esta PC)'}</span></div>
+        <div className="flex gap-2"><span className="opacity-60 w-28">Llave</span><span>{e.conLlave ? 'configurada'
+          : /\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(e.direccion) || !e.direccion ? 'no hace falta (la web de Luis está en esta PC)'
+          : <span className="text-warning">falta: desde otra PC hace falta la llave de Jackson (LUIS_API_LLAVE en <span className="font-mono">app\.env</span>)</span>}</span></div>
         {e.conectado && <div className="flex gap-2"><span className="opacity-60 w-28">Permisos</span><span className="text-xs">{e.permisos.join(' · ') || '—'}</span></div>}
         <div className="flex gap-2"><span className="opacity-60 w-28">Último envío</span><span>{e.ultimoEnvio
           ? `${new Date(e.ultimoEnvio.cuando).toLocaleString('es-DO')} · ${e.ultimoEnvio.ok ? `${e.ultimoEnvio.filas} traslados, ${e.ultimoEnvio.equipos} equipos${e.ultimoEnvio.cambiaron === false ? ' (Luis ya la tenía)' : ''}` : `falló: ${e.ultimoEnvio.mensaje}`}`
           : 'todavía no'}</span></div>
-        {!e.configurada && <div className="text-xs opacity-70 pt-1">Para conectar: pon en <span className="font-mono">app\.env</span> la línea <span className="font-mono">LUIS_API_URL=http://127.0.0.1:8002/api/v1</span> (la web de Luis en esta PC) y reinicia el Asistente. En local no hace falta llave.</div>}
+        {!e.configurada && <div className="text-xs opacity-70 pt-1">Para conectar: pon en <span className="font-mono">app\.env</span> la línea <span className="font-mono">LUIS_API_URL=http://127.0.0.1:8002/api/v1</span> si la web de Luis está en esta PC (sin llave). Desde otra PC de la oficina: <span className="font-mono">LUIS_API_URL=http://10.0.0.158:8002/api/v1</span> y la llave de Jackson en <span className="font-mono">LUIS_API_LLAVE=</span> (Luis la crea en Configuración → Carlos y Jackson; solo por la red local). Luego reinicia la web.</div>}
       </div>}
     </Seccion>);
 }

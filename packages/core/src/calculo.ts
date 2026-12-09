@@ -33,7 +33,8 @@ export function estadoTienda(t: Tienda, v: number, e: number): Estado {
   return 'vacio';
 }
 
-export type Estatus = 'Reponer' | 'Saludable' | 'Sobrestock' | 'Sin mov.' | 'Agotado';
+/** Quiebre: se vende rápido y ya falta en alguna tienda que lo vende. Reponer: se vende rápido, pero todavía no falta en ninguna. */
+export type Estatus = 'Quiebre' | 'Reponer' | 'Saludable' | 'Sobrestock' | 'Sin mov.' | 'Agotado';
 export type Prioridad = 'Urge' | 'Pronto' | 'Baja';
 
 export interface PorTienda { i: number; t: Tienda; v: number; e: number; estado: Estado; colores: { color: string; hex: string; v: number; e: number }[] }
@@ -55,13 +56,14 @@ export function calcModelo(ctx: Contexto, g: Modelo, soloColor: string | null = 
   });
   const v = porTienda.reduce((a, x) => a + x.v, 0), e = porTienda.reduce((a, x) => a + x.e, 0);
   const rot = e > 0 ? v / e : (v > 0 ? Infinity : 0);
-  const estatus: Estatus = e <= 0 ? 'Agotado' : v === 0 ? 'Sin mov.' : rot >= 1 ? 'Reponer' : rot >= 0.4 ? 'Saludable' : 'Sobrestock';
+  const quiebres = porTienda.filter(x => x.estado === 'quiebre').length;
+  const estatus: Estatus = e <= 0 ? 'Agotado' : v === 0 ? 'Sin mov.' : rot >= 1 ? (quiebres ? 'Quiebre' : 'Reponer') : rot >= 0.4 ? 'Saludable' : 'Sobrestock';
   const ritmo = v / ctx.dias, cobertura = ritmo > 0 ? e / ritmo : (e > 0 ? 9999 : 0);
   const prioridad: Prioridad = g.descontinuado ? 'Baja' : ritmo > 0 && cobertura < ctx.cob ? (cobertura < ctx.cob * 0.5 ? 'Urge' : 'Pronto') : 'Baja';
   const sugerido = g.descontinuado || v <= 0 ? 0 : Math.max(0, Math.round(demanda(ctx, v) - e));
   const cuenta = (k: Estado) => porTienda.filter(x => x.estado === k).length;
   const base: Calculo = { porTienda, v, e, rot, estatus, prioridad, sugerido, cobertura,
-    quiebres: cuenta('quiebre'), porQuebrar: cuenta('porq'), parados: cuenta('parado'), inactivasConStock: cuenta('inactiva') };
+    quiebres, porQuebrar: cuenta('porq'), parados: cuenta('parado'), inactivasConStock: cuenta('inactiva') };
   const miembros = !soloColor ? ctx.sust?.get(g.id) : undefined;
   return miembros && miembros.length > 1 ? conGrupo(ctx, g, base, miembros) : base;
 }
@@ -78,7 +80,7 @@ function conGrupo(ctx: Contexto, g: Modelo, base: Calculo, miembros: Modelo[]): 
   let pesos = activos.map(x => x.c.sugerido); if (!pesos.some(Boolean)) pesos = activos.map(x => x.c.v);
   const rep = repartirEntero(necesidad, pesos, activos.map(x => x.m.id));
   const rot = ge > 0 ? gv / ge : (gv > 0 ? Infinity : 0);
-  const estatus: Estatus = ge <= 0 ? 'Agotado' : gv === 0 ? 'Sin mov.' : rot >= 1 ? 'Reponer' : rot >= 0.4 ? 'Saludable' : 'Sobrestock';
+  const estatus: Estatus = ge <= 0 ? 'Agotado' : gv === 0 ? 'Sin mov.' : rot >= 1 ? (base.quiebres ? 'Quiebre' : 'Reponer') : rot >= 0.4 ? 'Saludable' : 'Sobrestock';
   const ritmo = gv / ctx.dias, cob = ritmo > 0 ? ge / ritmo : (ge > 0 ? 9999 : 0);
   const prioridad: Prioridad = g.descontinuado ? 'Baja' : ritmo > 0 && cob < ctx.cob ? (cob < ctx.cob * 0.5 ? 'Urge' : 'Pronto') : 'Baja';
   return { ...base, estatus, prioridad, sugerido: rep[g.id] || 0, grupo: { miembros, sugInd: base.sugerido, necesidad, v: gv, e: ge } };

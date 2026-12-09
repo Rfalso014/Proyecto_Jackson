@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import multipart from '@fastify/multipart';
 import estatico from '@fastify/static';
-import { correoPedido, hojasDeLibro, libroPedido, libroRuta, libroTraslados, movsAceptados, MODULOS, todosLosTraslados, type LineaPedido, type Modelo, type Modulo, type Traslado } from '@baldera/core';
+import { correoPedido, hojasDeLibro, imeiValido, libroPedido, libroRuta, libroTraslados, movsAceptados, MODULOS, todosLosTraslados, type LineaPedido, type Modelo, type Modulo, type Traslado } from '@baldera/core';
 import { conectar } from './db.ts';
 import * as D from './datos.ts';
 import * as P from './precios.ts';
@@ -26,6 +26,7 @@ const MAX_MB = 20;
 
 const db = await conectar();
 await D.sembrar(db);
+await D.asegurarOficinasClaro(db);
 
 const app = Fastify({ logger: { level: process.env.LOG || 'info' }, bodyLimit: 2 * 1024 * 1024, trustProxy: false });
 await app.register(multipart, { limits: { fileSize: MAX_MB * 1024 * 1024, files: 2, fields: 10 } });
@@ -334,6 +335,30 @@ app.put('/api/traslados/aceptados', async req => {
     .filter(x => x.codigo && x.codigo.length <= 40 && Number.isInteger(x.de) && Number.isInteger(x.a) && x.de !== x.a && x.cantidad > 0);
   const r = await D.aceptarVarios(db, m, items);
   await D.registrar(db, 'traslados_aceptados', m, { n: items.length, unidades: items.reduce((s, x) => s + x.cantidad, 0) }, req.usuario?.usuario);
+  return r;
+});
+/* La Ruta: todo lo que se lleva de los tres módulos (lo mismo que va a Luis). */
+app.get('/api/ruta', async req => {
+  const n = Number((req.query as Record<string, string>).cob), cob = isFinite(n) && n > 0 && n <= 365 ? n : 15;
+  return D.itemsRuta(db, cob);
+});
+/* Devolver a Claro: equipos por vencer (un IMEI cada uno) que van a una oficina central de Claro. */
+app.get('/api/devoluciones', async () => D.devoluciones(db));
+app.put('/api/devoluciones', async req => {
+  const b = req.body as { imei?: unknown; codigo?: unknown; modelo?: unknown; de?: unknown; a?: unknown; quedan?: unknown };
+  const imei = String(b.imei ?? ''), de = Number(b.de), a = Number(b.a), quedan = b.quedan == null ? null : Math.round(Number(b.quedan));
+  if (!imeiValido(imei)) throw malo('El IMEI tiene que tener 15 dígitos.');
+  if (!Number.isInteger(de) || !Number.isInteger(a) || de === a) throw malo('Datos inválidos');
+  const codigo = codigoDe(b.codigo);
+  const r = await D.guardarDevolucion(db, { imei, codigo, modelo: b.modelo ? String(b.modelo).slice(0, 200) : null, de, a, quedan: Number.isFinite(quedan) ? quedan : null });
+  await D.registrar(db, 'devolucion_claro', 'claro', { imei, codigo, de, a }, req.usuario?.usuario);
+  return r;
+});
+app.delete('/api/devoluciones/:imei', async req => {
+  const imei = String((req.params as { imei: string }).imei);
+  if (!imeiValido(imei)) throw malo('El IMEI tiene que tener 15 dígitos.');
+  const r = await D.quitarDevolucion(db, imei);
+  await D.registrar(db, 'devolucion_claro_quitada', 'claro', { imei }, req.usuario?.usuario);
   return r;
 });
 app.put('/api/traslados/cantidad', async req => {

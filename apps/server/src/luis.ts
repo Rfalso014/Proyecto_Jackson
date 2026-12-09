@@ -2,17 +2,17 @@
    El navegador habla con este servidor y este servidor habla con Luis: la llave (LUIS_API_LLAVE en app\.env) nunca sale de aquí,
    ni en las respuestas al navegador ni en los registros. Si Luis no responde, el resto del Asistente sigue igual. */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { idTrasladoValido, imeiValido, problemaSugerencias, sugerenciasDeAceptados, unirSugerencias, LUIS_MAX_NOTA, type RespuestaSugerencias, type SugerenciaLuis } from '@baldera/core/luis';
+import { idTrasladoValido, imeiValido, problemaSugerencias, sugerenciasDeRuta, unirSugerencias, LUIS_MAX_NOTA, type RespuestaSugerencias, type SugerenciaLuis } from '@baldera/core/luis';
 import type { Db } from './db.ts';
-import { repartoAuto, todosLosTraslados } from '@baldera/core/calculo';
-import { titulo } from '@baldera/core/colores';
-import { MODULOS, type Modulo } from '@baldera/core/tipos';
-import { aceptados, analisis, contexto, pedidoActual, registrar, tiendas } from './datos.ts';
+import { itemsRuta, registrar, tiendas } from './datos.ts';
 
 export interface OpcionesLuis { fetch?: typeof fetch; ms?: number }
 
-const conf = () => ({ url: (process.env.LUIS_API_URL || '').trim().replace(/\/+$/, ''), llave: (process.env.LUIS_API_LLAVE || '').trim() });
-/** En local (las dos webs en la misma PC) no hay llave: basta la dirección. La llave volverá cuando la API salga a internet. */
+// LUIS_API es el nombre que usa la guía de Luis (CONEXION_JACKSON.md); LUIS_API_URL, el de siempre aquí
+const conf = () => ({ url: (process.env.LUIS_API_URL || process.env.LUIS_API || '').trim().replace(/\/+$/, ''), llave: (process.env.LUIS_API_LLAVE || '').trim() });
+/** Dos formas de entrar (CONEXION_JACKSON.md de Luis):
+ *  - En la PC de Luis (http://127.0.0.1:8002/api/v1): sin llave, con «X-Sistema: jackson».
+ *  - Desde otra PC de la oficina (http://10.0.0.158:8002/api/v1, solo red local): con la llave de Jackson en cada pedido. */
 export const configurada = () => !!conf().url;
 export const conLlave = () => !!conf().llave;
 /** La dirección para mostrar, sin usuario, clave ni parámetros. */
@@ -27,19 +27,33 @@ export class ErrorLuis extends Error {
 }
 const malo = (m: string) => new ErrorLuis(400, m);
 
+/* Luis bloquea 15 min después de 10 llaves malas. Si dice que la llave no sirve, no se le vuelve a probar esa misma llave
+   en 15 min (los avisos se piden cada 45 s y la bloquearían). Se guarda solo una huella, no la llave. */
+const PAUSA_LLAVE_MS = 15 * 60_000;
+let llaveMala: { huella: string; hasta: number } | null = null;
+const huella = (llave: string) => { let h = 0; for (const c of llave) h = (h * 31 + c.charCodeAt(0)) | 0; return `${llave.length}:${h}`; };
+/** Solo para las pruebas. */
+export const olvidarLlaveMala = () => { llaveMala = null; };
+const MSG_LLAVE_MALA = 'Luis no aceptó la llave de Jackson. Pídele a Luis una nueva (Configuración → Carlos y Jackson → Llave de Jackson), ponla en LUIS_API_LLAVE en app\\.env y reinicia la web.';
+const esLocal = (url: string) => { try { return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(url).hostname); } catch { return false; } };
+
 /** Llama a la API de Luis. Devuelve los datos o lanza ErrorLuis con un mensaje para mostrar (nunca con la llave). */
 export async function llamarLuis<T>(metodo: string, ruta: string, cuerpo?: unknown, o: OpcionesLuis = {}): Promise<T> {
   const { url, llave } = conf();
   if (!url) throw new ErrorLuis(503, 'La conexión con Luis no está configurada: falta LUIS_API_URL en app\\.env.');
+  if (llave && llaveMala && llaveMala.huella === huella(llave) && Date.now() < llaveMala.hasta)
+    throw new ErrorLuis(502, `${MSG_LLAVE_MALA} (Para no bloquearla, esta misma llave no se vuelve a probar hasta las ${new Date(llaveMala.hasta).toLocaleTimeString('es-DO', { hour: 'numeric', minute: '2-digit' })}.)`);
   let r: Response;
   try {
     r = await (o.fetch ?? fetch)(url + ruta, {
       method: metodo, redirect: 'error', signal: AbortSignal.timeout(o.ms ?? 10_000),
-      headers: { 'X-Sistema': 'jackson', ...(llave ? { Authorization: `Bearer ${llave}` } : {}), Accept: 'application/json', ...(cuerpo !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+      // con llave va solo la llave (desde otra PC); sin llave, «X-Sistema: jackson» (solo sirve dentro de la PC de Luis)
+      headers: { ...(llave ? { Authorization: `Bearer ${llave}` } : { 'X-Sistema': 'jackson' }), Accept: 'application/json', ...(cuerpo !== undefined ? { 'Content-Type': 'application/json' } : {}) },
       body: cuerpo !== undefined ? JSON.stringify(cuerpo) : undefined,
     });
   } catch (e) {
-    throw new ErrorLuis(503, (e as Error)?.name === 'TimeoutError' ? 'Sin conexión con Luis: no respondió en 10 segundos.' : 'Sin conexión con Luis.');
+    const pista = esLocal(url) ? '' : ' Revisa que la PC de Luis esté encendida, con su web abierta, y que esta PC esté en la red de la oficina (cable o Wi-Fi; por Tailscale o internet no entra).';
+    throw new ErrorLuis(503, ((e as Error)?.name === 'TimeoutError' ? 'Sin conexión con Luis: no respondió en 10 segundos.' : 'Sin conexión con Luis.') + pista);
   }
   let datos: unknown = null;
   try { datos = await r.json(); } catch { /* sin cuerpo o no es JSON */ }
@@ -49,10 +63,13 @@ export async function llamarLuis<T>(metodo: string, ruta: string, cuerpo?: unkno
   const errores = Array.isArray(d?.errores) ? (d.errores as { campo?: unknown; motivo?: unknown }[]).slice(0, 20).map(x => ({ campo: String(x?.campo ?? ''), motivo: String(x?.motivo ?? '') })) : undefined;
   switch (r.status) {
     // 401 de Luis no se pasa como 401: el navegador lo tomaría como que se cerró la sesión del Asistente
-    case 401: throw new ErrorLuis(502, llave
-      ? 'Luis no aceptó la llave. Si la web de Luis está en esta PC, deja LUIS_API_LLAVE vacía en app\\.env; si no, pídele una nueva.'
-      : 'Luis no reconoció al Asistente (falta X-Sistema o su web pide llave).');
-    case 403: throw new ErrorLuis(403, detalle || 'Jackson no puede hacer eso en la web de Luis.');
+    case 401:
+      if (llave) { llaveMala = { huella: huella(llave), hasta: Date.now() + PAUSA_LLAVE_MS }; throw new ErrorLuis(502, MSG_LLAVE_MALA); }
+      throw new ErrorLuis(502, esLocal(url)
+        ? 'Luis no reconoció a la web de Jackson (falta X-Sistema o su web ahora pide llave).'
+        : 'Luis pide la llave: desde otra PC hace falta. Pídele a Luis la llave de Jackson y ponla en LUIS_API_LLAVE en app\\.env (nunca en el código).');
+    // p. ej. «solo puede entrar por la red local» (llegó por Tailscale o internet)
+    case 403: throw new ErrorLuis(403, detalle ? `Luis: ${detalle}` : 'Jackson no puede hacer eso en la web de Luis.');
     case 422: throw new ErrorLuis(422, detalle || 'Luis dice que los datos no son válidos.', errores);
     case 429: throw new ErrorLuis(429, 'Demasiados pedidos a Luis: espera un minuto y vuelve a intentar.');
     default: throw new ErrorLuis(r.status >= 500 ? 502 : r.status, detalle || `La web de Luis respondió con error ${r.status}.`);
@@ -112,38 +129,16 @@ export function registrarLuis(app: FastifyInstance, db: Db, o: OpcionesLuis = {}
   /* Envía a Luis lo que Jackson aceptó en «Qué mover» (todos los módulos juntos: cada envío reemplaza el anterior en la web de Luis). */
   /* «Enviar a Luis»: lo mismo que se ve en la Ruta, de todos los módulos:
      - lo que aceptaste en «Mover» (sin lo que ya no sale en las sugerencias de hoy),
-     - lo que compras: del almacén a cada tienda según el reparto del pedido. */
+     - lo que compras: del almacén a cada tienda según el reparto del pedido,
+     - los equipos por vencer que se devuelven a una oficina de Claro. */
   app.post('/api/luis/enviar-aceptados', ruta(async req => {
     const n = Number((req.body as { cob?: unknown } | null)?.cob), cob = isFinite(n) && n > 0 && n <= 365 ? n : 15;
     return enviar(await listaParaLuis(cob), req);
   }));
 
+  /** Lo mismo que la Ruta (los tres módulos), en el formato de Luis. */
   async function listaParaLuis(cob: number): Promise<SugerenciaLuis[]> {
-    const T = await tiendas(db), acc = await aceptados(db), filas: SugerenciaLuis[] = [];
-    for (const m of Object.keys(MODULOS) as Modulo[]) {
-      const an = await analisis(db, m, cob), deM = acc.filter(x => x.modulo === m);
-      if (!an.modelos.length) { filas.push(...sugerenciasDeAceptados(T, deM)); continue; }   // sin reporte cargado: va tal cual
-      const ctx = await contexto(db, an), p = await pedidoActual(db, m);
-      const lineas = Object.fromEntries(p.lineas.map(l => [l.codigo, l]));
-      const hoy = new Set(todosLosTraslados(ctx, an.modelos, lineas, false).flatMap(x => x.moves.map(mv => `${mv.codigo}|${ctx.tiendas[mv.de].id}|${ctx.tiendas[mv.a].id}`)));
-      filas.push(...sugerenciasDeAceptados(T, deM.filter(x => hoy.has(`${x.codigo}|${x.de}|${x.a}`))));
-      const almacen = ctx.tiendas.find(t => t.zona === 'Almacén');
-      if (!almacen) continue;
-      for (const l of p.lineas) {
-        if (!(l.cantidad > 0)) continue;
-        const g = an.modelos.find(x => x.variantes.some(v => v.codigo === l.codigo)), v = g?.variantes.find(x => x.codigo === l.codigo);
-        if (!g || !v) continue;
-        const reparto: [number, number][] = l.reparto
-          ? Object.entries(l.reparto).map(([id, q]) => [Number(id), Number(q)])
-          : Object.entries(repartoAuto(ctx, g, v.color, l.cantidad)).map(([i, q]) => [ctx.tiendas[Number(i)]?.id ?? -1, q]);
-        for (const [id, q] of reparto) {
-          const t = ctx.tiendas.find(x => x.id === id);
-          if (!t || t.id === almacen.id || !(q > 0)) continue;
-          filas.push({ codigo: l.codigo, desde: almacen.erp, hacia: t.erp, cantidad: Math.min(999, Math.round(q)), modelo: `${titulo(g.nombre)} ${v.color}`.trim().slice(0, 200), nota: 'Compra (pedido)' });
-        }
-      }
-    }
-    return unirSugerencias(filas);
+    return sugerenciasDeRuta(await tiendas(db), await itemsRuta(db, cob));
   }
 
   async function enviar(filas: SugerenciaLuis[], req: FastifyRequest) {

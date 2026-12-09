@@ -1,21 +1,23 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { fmtMin, trasladosModelo, type Traslado } from '@baldera/core/calculo';
 import { titulo } from '@baldera/core/colores';
 import { MODULOS, type Modelo } from '@baldera/core/tipos';
 import { useEstado } from '../estado.ts';
 import { Cabecera } from './Resumen.tsx';
 import { Matriz } from './Tiendas.tsx';
-import { PorVencerLuis, useVencimientosLuis } from './PorVencerLuis.tsx';
+import { CLAVE_ALERTAS, PorVencerLuis, useVencimientosLuis } from './PorVencerLuis.tsx';
 import { ChipEstado } from './ui.tsx';
 
 type Pestana = 'quiebres' | 'vencer' | 'descont';
 
 export function Alertas() {
   const { modulo, modelos, ctx } = useEstado();
-  const [pestanaR, setPestana] = useState<Pestana>('quiebres');
+  const [pestanaR, setPestana] = useState<Pestana>(() => sessionStorage.getItem(CLAVE_ALERTAS) === 'vencer' ? 'vencer' : 'quiebres');
+  useEffect(() => { sessionStorage.removeItem(CLAVE_ALERTAS); }, []);
   const venc = useVencimientosLuis();   // equipos por vencer en tienda (web de Luis), si hay conexión
   const usaDesc = modulo !== 'claro';
-  const pestana: Pestana = (pestanaR === 'vencer' && !venc.conectado) || (pestanaR === 'descont' && !usaDesc) ? 'quiebres' : pestanaR;
+  const conVencer = venc.conectado && modulo === 'claro';   // vencimientos: solo Claro (consignación, regla de los 45 días)
+  const pestana: Pestana = (pestanaR === 'vencer' && !conVencer) || (pestanaR === 'descont' && !usaDesc) ? 'quiebres' : pestanaR;
   const datos = useMemo(() => {
     const descont: { g: Modelo; moves: Traslado[] }[] = [];
     for (const { g } of modelos) {
@@ -25,7 +27,7 @@ export function Alertas() {
     return { descont };
   }, [modelos, ctx]);
   const q = modelos.reduce((a, m) => a + m.c.quiebres, 0), p = modelos.reduce((a, m) => a + m.c.porQuebrar, 0);
-  const P: [Pestana, string, number][] = [['quiebres', 'Quiebres y por quebrarse', q + p], ...(venc.conectado ? [['vencer', 'Por vencer en tienda', venc.vencidos + venc.porVencer] as [Pestana, string, number]] : []), ...(usaDesc ? [['descont', 'Descontinuados con exceso', datos.descont.length] as [Pestana, string, number]] : [])];
+  const P: [Pestana, string, number][] = [['quiebres', 'Quiebres y por quebrarse', q + p], ...(conVencer ? [['vencer', 'Por vencer en tienda', venc.vencidos + venc.porVencer] as [Pestana, string, number]] : []), ...(usaDesc ? [['descont', 'Descontinuados con exceso', datos.descont.length] as [Pestana, string, number]] : [])];
 
   return (
     <main className="flex-1 px-6 pt-6 pb-28 space-y-5">
@@ -40,7 +42,7 @@ export function Alertas() {
       {pestana === 'quiebres' ? <Matriz soloAlertas />
         : pestana === 'vencer' ? (venc.q.isError ? <div role="alert" className="alert alert-warning">Sin conexión con Luis. {(venc.q.error as Error)?.message}</div>
           : venc.q.isLoading ? <div className="p-6 text-center"><span className="loading loading-spinner" /></div>
-          : <PorVencerLuis datos={venc.q.data} corto={erp => ctx.tiendas.find(t => t.erp.toUpperCase() === erp?.toUpperCase())?.corto ?? erp} />)
+          : <PorVencerLuis datos={venc.q.data} corto={erp => ctx.tiendas.find(t => t.erp.toUpperCase() === erp?.toUpperCase())?.corto ?? erp} devolver />)
         : <Descontinuados lista={datos.descont} />}
     </main>
   );

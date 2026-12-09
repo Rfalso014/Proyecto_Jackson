@@ -9,7 +9,9 @@ Versión 1. La web de Luis es el centro: guarda los equipos por vencer, las marc
 | Dirección | `http://<IP de la PC de Luis>:8002/api/v1` (Luis la copia de *Configuración → Carlos y Jackson*) |
 | Llave | `Authorization: Bearer <llave>` en cada pedido. Luis crea una para cada uno; se muestra una sola vez |
 | Formato | JSON (`Content-Type: application/json`), UTF-8. Fechas en ISO 8601 con la zona de RD (`-04:00`) |
-| Por ahora | Solo red local. Para internet irá detrás de un túnel con HTTPS |
+| Por ahora | Solo red local (cable o Wi-Fi de la oficina). Por Tailscale o internet responde 403 |
+| En la PC de Luis | `http://127.0.0.1:8002/api/v1` sin llave, con `X-Sistema: jackson` (solo sirve dentro de esa PC) |
+| Desde otra PC | `http://10.0.0.158:8002/api/v1` con `Authorization: Bearer <llave de Jackson>` y sin `X-Sistema` (guía de Luis: `CONEXION_JACKSON.md`) |
 
 Prueba rápida:
 

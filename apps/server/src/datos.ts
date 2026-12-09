@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  agrupar, combinar, conCantidadesTraslado, conDecisionesParado, conPerfil, conSustitutos, crearFnRuta, leerReporte, perteneceAModulo, repartoAuto,
+  agrupar, combinar, conCantidadesTraslado, conDecisionesParado, conPerfil, conSustitutos, crearFnRuta, esOficinaClaro, leerReporte, MODULOS, OFICINAS_CLARO, perteneceAModulo, repartoAuto, titulo, todosLosTraslados,
+  type DevolucionClaro, type ItemRuta,
   type Analisis, type CantidadTraslado, type DecisionParado, type ParadoDesde, type Contexto, type LineaPedido, type Modulo, type Pedido, type Tienda, type TrasladoAceptado, type Zona,
 } from '@baldera/core';
 import type { Db } from './db.ts';
@@ -29,6 +30,15 @@ export async function sembrar(db: Db) {
     }
   });
   console.log(`Semilla: ${tiendas.length} tiendas y ${rutas.length} rutas.`);
+}
+
+/** Las oficinas centrales de Claro (simuladas) como tiendas especiales: no venden ni reciben compra; solo reciben devoluciones.
+ *  Si ya existen no se tocan (así se puede corregir su ubicación a mano). */
+export async function asegurarOficinasClaro(db: Db) {
+  for (const o of OFICINAS_CLARO) await db.q(
+    `insert into tiendas (erp, alias, corto, zona, ciudad, lat, lng, activa, especial, direccion) values ($1,'{}',$2,$3,$4,$5,$6,true,true,$7)
+     on conflict (erp) do nothing`,
+    [o.erp, o.corto, o.zona, o.ciudad, o.lat, o.lng, `Simulada: ubicación aproximada en ${o.ciudad}. Cámbiala cuando se sepa la dirección real.`]);
 }
 
 /* ---------------- tiendas y rutas ---------------- */
@@ -223,6 +233,65 @@ export async function aceptarVarios(db: Db, modulo: Modulo, xs: { codigo: string
       on conflict (modulo, codigo, de_id, a_id) do nothing`, [modulo, x.codigo, x.de, x.a, x.cantidad, x.modelo ?? null, x.motivo ?? null]);
   });
   return aceptados(db);
+}
+
+/* ---------------- devoluciones a Claro (un IMEI cada una) ---------------- */
+export async function devoluciones(db: Db): Promise<DevolucionClaro[]> {
+  return db.q<DevolucionClaro>('select imei, codigo, modelo, de_id as de, a_id as a, quedan, creado from devoluciones_claro order by creado');
+}
+export async function guardarDevolucion(db: Db, x: DevolucionClaro) {
+  await exigirTiendas(db.q, [x.de, x.a]);
+  const [a] = await db.q<{ erp: string }>('select erp from tiendas where id = $1', [x.a]);
+  if (!esOficinaClaro(a?.erp)) throw Object.assign(new Error('Solo se puede devolver a una oficina de Claro.'), { statusCode: 400 });
+  await db.q(`insert into devoluciones_claro (imei, codigo, modelo, de_id, a_id, quedan) values ($1,$2,$3,$4,$5,$6)
+    on conflict (imei) do update set codigo = excluded.codigo, modelo = excluded.modelo, de_id = excluded.de_id, a_id = excluded.a_id, quedan = excluded.quedan`,
+    [x.imei, x.codigo, x.modelo, x.de, x.a, x.quedan]);
+  return devoluciones(db);
+}
+export async function quitarDevolucion(db: Db, imei: string) {
+  await db.q('delete from devoluciones_claro where imei = $1', [imei]);
+  return devoluciones(db);
+}
+
+/* ---------------- la Ruta: todo lo que se lleva, de los tres módulos ----------------
+   Es la misma lista que va a Luis con «Enviar a Luis»:
+   - lo aceptado en «Mover» (sin lo que ya no sale en las sugerencias de hoy),
+   - lo que compras: del almacén a cada tienda según el reparto del pedido,
+   - los equipos por vencer que se devuelven a una oficina de Claro (uno por IMEI). */
+export async function itemsRuta(db: Db, cob: number): Promise<ItemRuta[]> {
+  const acc = await aceptados(db), out: ItemRuta[] = [];
+  for (const m of Object.keys(MODULOS) as Modulo[]) {
+    const an = await analisis(db, m, cob), deM = acc.filter(x => x.modulo === m && x.cantidad > 0);
+    const porCodigo = new Map(an.modelos.flatMap(g => g.variantes.map(v => [v.codigo, { g, v }] as const)));
+    const traslado = (x: TrasladoAceptado): ItemRuta => { const gv = porCodigo.get(x.codigo);
+      return { modulo: m, tipo: 'traslado', codigo: x.codigo, nombre: gv ? `${titulo(gv.g.nombre)} ${gv.v.color}`.trim() : x.modelo || x.codigo, color: gv?.v.color ?? '', hex: gv?.v.hex ?? '#999999',
+        de: x.de, a: x.a, cantidad: Math.min(999, Math.round(x.cantidad)), modeloLuis: x.modelo ? x.modelo.slice(0, 200) : null, nota: x.motivo ? x.motivo.slice(0, 300) : null }; };
+    if (!an.modelos.length) { out.push(...deM.map(traslado)); continue; }   // sin reporte cargado: va tal cual
+    const ctx = await contexto(db, an), p = await pedidoActual(db, m);
+    const lineas = Object.fromEntries(p.lineas.map(l => [l.codigo, l]));
+    const hoy = new Set(todosLosTraslados(ctx, an.modelos, lineas, false).flatMap(x => x.moves.map(mv => `${mv.codigo}|${ctx.tiendas[mv.de].id}|${ctx.tiendas[mv.a].id}`)));
+    out.push(...deM.filter(x => hoy.has(`${x.codigo}|${x.de}|${x.a}`)).map(traslado));
+    const almacen = ctx.tiendas.find(t => t.zona === 'Almacén');
+    if (!almacen) continue;
+    for (const l of p.lineas) {
+      if (!(l.cantidad > 0)) continue;
+      const gv = porCodigo.get(l.codigo);
+      if (!gv) continue;
+      const { g, v } = gv;
+      const reparto: [number, number][] = l.reparto
+        ? Object.entries(l.reparto).map(([id, q]) => [Number(id), Number(q)])
+        : Object.entries(repartoAuto(ctx, g, v.color, l.cantidad)).map(([i, q]) => [ctx.tiendas[Number(i)]?.id ?? -1, q]);
+      for (const [id, q] of reparto) {
+        const t = ctx.tiendas.find(x => x.id === id);
+        if (!t || t.id === almacen.id || !(q > 0)) continue;
+        const nombre = `${titulo(g.nombre)} ${v.color}`.trim().slice(0, 200);
+        out.push({ modulo: m, tipo: 'pedido', codigo: l.codigo, nombre, color: v.color, hex: v.hex, de: almacen.id, a: t.id, cantidad: Math.min(999, Math.round(q)), modeloLuis: nombre, nota: 'Compra (pedido)' });
+      }
+    }
+  }
+  for (const d of await devoluciones(db)) out.push({ modulo: 'claro', tipo: 'devolucion', codigo: d.codigo, nombre: d.modelo || d.codigo, color: '', hex: '#F59E0B',
+    de: d.de, a: d.a, cantidad: 1, modeloLuis: d.modelo, nota: null, imei: d.imei });
+  return out;
 }
 
 /* ---------------- pedidos ---------------- */

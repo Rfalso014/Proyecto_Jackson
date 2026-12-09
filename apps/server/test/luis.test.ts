@@ -2,7 +2,7 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { abrir, type Db } from '../src/db.ts';
-import { registrarLuis } from '../src/luis.ts';
+import { olvidarLlaveMala, registrarLuis } from '../src/luis.ts';
 
 const LLAVE = 'llave-de-prueba-que-nunca-debe-salir-1234567890';
 const URL_LUIS = 'http://luis.test:8002/api/v1';
@@ -19,7 +19,7 @@ beforeAll(async () => {
   await app.ready();
 }, 60_000);
 afterAll(async () => { await app?.close(); await db?.cerrar(); });
-beforeEach(() => { process.env.LUIS_API_URL = URL_LUIS; process.env.LUIS_API_LLAVE = LLAVE; llamadas = []; responder = () => json(200, {}); });
+beforeEach(() => { olvidarLlaveMala(); process.env.LUIS_API_URL = URL_LUIS; process.env.LUIS_API_LLAVE = LLAVE; llamadas = []; responder = () => json(200, {}); });
 afterEach(() => { delete process.env.LUIS_API_URL; delete process.env.LUIS_API_LLAVE; });
 
 const pedir = (method: 'GET' | 'PUT' | 'POST' | 'PATCH', url: string, payload?: unknown) => app.inject({ method, url, payload: payload as object });
@@ -33,10 +33,56 @@ describe('conexión con Luis', () => {
     expect(r.json()).toMatchObject({ configurada: true, conectado: true, nombre: 'Jackson (compras)', direccion: URL_LUIS });
     expect(r.body).not.toContain(LLAVE);
     expect(llamadas[0].url).toBe(`${URL_LUIS}/salud`);
-    expect(llamadas[0].init.headers).toMatchObject({ 'X-Sistema': 'jackson', Authorization: `Bearer ${LLAVE}` });
+    expect(llamadas[0].init.headers).toMatchObject({ Authorization: `Bearer ${LLAVE}` });
+    // con llave ya no va X-Sistema (CONEXION_JACKSON.md de Luis)
+    expect((llamadas[0].init.headers as Record<string, string>)['X-Sistema']).toBeUndefined();
   });
 
-  it('en local entra sin llave: solo la dirección y «X-Sistema: jackson»', async () => {
+  it('desde otra PC (red local): sin llave lo dice; con llave mala no la vuelve a probar en 15 min', async () => {
+    process.env.LUIS_API_URL = 'http://10.0.0.158:8002/api/v1';
+    delete process.env.LUIS_API_LLAVE;
+    responder = () => json(401, { detail: 'hace falta la llave' });
+    let r = await pedir('GET', '/api/luis/traslados');
+    expect(r.statusCode).toBe(502);
+    expect(r.json().error).toMatch(/Luis pide la llave/);
+
+    process.env.LUIS_API_LLAVE = LLAVE;
+    responder = () => json(401, { detail: 'di quién eres' });
+    r = await pedir('GET', '/api/luis/traslados');
+    expect(r.json().error).toMatch(/no aceptó la llave de Jackson/);
+    const antes = llamadas.length;
+    r = await pedir('GET', '/api/luis/avisos');
+    expect(llamadas.length).toBe(antes);           // no se le pregunta a Luis: no se gasta otro intento
+    expect(r.json().error).toMatch(/no se vuelve a probar/);
+    expect(r.body).not.toContain(LLAVE);
+
+    process.env.LUIS_API_LLAVE = LLAVE + '-nueva';   // otra llave sí se prueba
+    responder = () => json(200, []);
+    await pedir('GET', '/api/luis/traslados');
+    expect(llamadas.length).toBe(antes + 1);
+
+    responder = () => json(403, { detail: 'solo puede entrar por la red local' });
+    r = await pedir('GET', '/api/luis/traslados');
+    expect(r.statusCode).toBe(403);
+    expect(r.json().error).toBe('Luis: solo puede entrar por la red local');
+
+    responder = () => { throw new TypeError('fetch failed'); };
+    r = await pedir('GET', '/api/luis/traslados');
+    expect(r.json().error).toMatch(/red de la oficina/);
+  });
+
+  it('acepta también LUIS_API (el nombre de la guía de Luis)', async () => {
+    delete process.env.LUIS_API_URL;
+    process.env.LUIS_API = URL_LUIS;
+    try {
+      responder = () => json(200, []);
+      await pedir('GET', '/api/luis/traslados');
+      expect(llamadas[0].url.startsWith(`${URL_LUIS}/traslados`)).toBe(true);
+    } finally { delete process.env.LUIS_API; }
+  });
+
+  it('en la PC de Luis entra sin llave: solo la dirección y «X-Sistema: jackson»', async () => {
+    process.env.LUIS_API_URL = 'http://127.0.0.1:8002/api/v1';
     delete process.env.LUIS_API_LLAVE;
     responder = () => json(200, { ok: true, sistema: 'jackson', nombre: 'Jackson (compras)', permisos: ['traslados.ver'] });
     const e = await pedir('GET', '/api/luis/estado');
@@ -47,7 +93,7 @@ describe('conexión con Luis', () => {
     responder = () => json(401, { detail: 'Falta X-Sistema' });
     const r = await pedir('GET', '/api/luis/traslados');
     expect(r.statusCode).toBe(502);
-    expect(r.json().error).toMatch(/no reconoció al Asistente/);
+    expect(r.json().error).toMatch(/no reconoció a la web de Jackson/);
   });
 
   it('la llave tampoco sale en los errores', async () => {
@@ -86,11 +132,12 @@ describe('conexión con Luis', () => {
     let r = await pedir('GET', '/api/luis/traslados');
     expect(r.statusCode).toBe(502);   // no 401: el navegador lo tomaría como sesión cerrada
     expect(r.json().error).toMatch(/no aceptó la llave/);
+    olvidarLlaveMala();
 
     responder = () => json(403, { detail: 'Jackson no puede marcar' });
     r = await pedir('PUT', '/api/luis/traslados/7/estado', { estado: 'hecho' });
     expect(r.statusCode).toBe(403);
-    expect(r.json().error).toBe('Jackson no puede marcar');
+    expect(r.json().error).toBe('Luis: Jackson no puede marcar');
 
     responder = () => json(422, { detail: 'Fila 3: tienda no existe', errores: [{ campo: 'sugerencias.2.hacia', motivo: 'tienda no existe' }] });
     r = await pedir('PUT', '/api/luis/sugerencias', { sugerencias: [fila] });
@@ -221,5 +268,35 @@ describe('«Enviar a Luis» manda lo mismo que la Ruta', () => {
       ['EP901', almacen.erp, ts[1].erp, 1],
     ].sort());
     expect(enviado.sugerencias.filter(s => s.codigo === 'EP901').every(s => s.nota === 'Compra (pedido)')).toBe(true);
+  });
+
+  it('devolver a Claro: solo a una oficina de Claro, un IMEI cada uno, y va a Luis con los IMEI en la nota', async () => {
+    const D = await import('../src/datos.ts');
+    await D.sembrar(db);
+    await D.asegurarOficinasClaro(db);
+    await D.asegurarOficinasClaro(db);   // dos veces no las repite
+    const T = await D.tiendas(db);
+    const ofs = T.filter(t => t.erp.startsWith('OFICINA CLARO'));
+    expect(ofs.map(t => [t.erp, t.especial]).sort()).toEqual([['OFICINA CLARO SANTIAGO', true], ['OFICINA CLARO SANTO DOMINGO', true]]);
+    const tienda = T.find(t => t.activa && !t.especial && t.zona === 'Norte')!, otra = T.find(t => t.activa && !t.especial && t.id !== tienda.id)!;
+    const stgo = ofs.find(t => t.erp === 'OFICINA CLARO SANTIAGO')!;
+    await expect(D.guardarDevolucion(db, { imei: '111111111111111', codigo: '7013378', modelo: 'ALCATEL 1041', de: tienda.id, a: otra.id, quedan: 3 })).rejects.toMatchObject({ statusCode: 400 });
+    await expect(D.guardarDevolucion(db, { imei: '111111111111111', codigo: '7013378', modelo: 'ALCATEL 1041', de: tienda.id, a: 999999, quedan: 3 })).rejects.toMatchObject({ statusCode: 400 });
+    await D.guardarDevolucion(db, { imei: '111111111111111', codigo: '7013378', modelo: 'ALCATEL 1041', de: tienda.id, a: stgo.id, quedan: 3 });
+    await D.guardarDevolucion(db, { imei: '222222222222222', codigo: '7013378', modelo: 'ALCATEL 1041', de: tienda.id, a: stgo.id, quedan: 5 });
+    expect((await D.guardarDevolucion(db, { imei: '222222222222222', codigo: '7013378', modelo: 'ALCATEL 1041', de: tienda.id, a: stgo.id, quedan: 4 })).length).toBe(2);   // el mismo IMEI no se repite
+    responder = () => json(200, { recibidas: 4, equipos: 8 });
+    await pedir('POST', '/api/luis/enviar-aceptados', { cob: 15 });
+    const enviado = JSON.parse(String(llamadas.at(-1)!.init.body)) as { sugerencias: { codigo: string; desde: string; hacia: string; cantidad: number; nota?: string }[] };
+    const dev = enviado.sugerencias.filter(s => s.hacia === stgo.erp);
+    expect(dev).toHaveLength(1);
+    expect(dev[0]).toMatchObject({ codigo: '7013378', desde: tienda.erp, cantidad: 2 });
+    expect(dev[0].nota).toBe('Devolver a Claro (por vencer) · IMEI 111111111111111, 222222222222222');
+    // la Ruta junta los tres módulos: lo del pedido de EP (prueba anterior) y las devoluciones de Claro, uno por IMEI
+    const items = await D.itemsRuta(db, 15);
+    expect(items.filter(i => i.tipo === 'devolucion').map(i => [i.modulo, i.imei, i.a, i.cantidad]).sort()).toEqual([['claro', '111111111111111', stgo.id, 1], ['claro', '222222222222222', stgo.id, 1]]);
+    expect(items.some(i => i.modulo === 'ep' && i.tipo === 'pedido')).toBe(true);
+    expect((await D.quitarDevolucion(db, '111111111111111')).map(d => d.imei)).toEqual(['222222222222222']);
+    await D.quitarDevolucion(db, '222222222222222');
   });
 });

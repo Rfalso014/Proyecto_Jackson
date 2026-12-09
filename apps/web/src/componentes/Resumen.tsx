@@ -4,8 +4,9 @@ import { titulo } from '@baldera/core/colores';
 import { MODULOS } from '@baldera/core/tipos';
 import { useEstado } from '../estado.ts';
 import { BadgePrio, Ico } from './ui.tsx';
+import { CLAVE_ALERTAS, VencidosEnTiendas } from './PorVencerLuis.tsx';
 
-const COLOR_ESTATUS: Record<Estatus, string> = { Reponer: '#E8023B', Saludable: '#16A34A', Sobrestock: '#7C6FD6', 'Sin mov.': '#8b8592', Agotado: '#3d3740' };
+const COLOR_ESTATUS: Record<Estatus, string> = { Quiebre: '#E8023B', Reponer: '#F59E0B', Saludable: '#16A34A', Sobrestock: '#7C6FD6', 'Sin mov.': '#8b8592', Agotado: '#3d3740' };
 
 export function Cabecera({ ceja, titulo: t, sub }: { ceja: string; titulo: React.ReactNode; sub?: React.ReactNode }) {
   return (<div><div className="eyebrow text-primary">{ceja}</div><h1 className="text-3xl font-extrabold tracking-tight">{t}</h1>{sub && <p className="opacity-60 text-sm mt-1">{sub}</p>}</div>);
@@ -57,6 +58,9 @@ export function Resumen({ irA }: { irA: (v: string) => void }) {
           {(Object.keys(COLOR_ESTATUS) as Estatus[]).map(k => <span key={k} className="inline-flex items-center gap-1.5"><i className="swatch" style={{ background: COLOR_ESTATUS[k] }} />{k} <b className="num">{datos.porEstatus[k] || 0}</b></span>)}
         </div>
       </section>
+
+      {modulo === 'claro' && <VencidosEnTiendas verTodo={() => { sessionStorage.setItem(CLAVE_ALERTAS, 'vencer'); irA('alertas'); }}
+        enLista={cod => { const m = modelos.find(x => x.g.variantes.some(v => String(v.codigo).trim() === cod)); return m ? () => abrirModelo(m.g.id) : null; }} />}
 
       <section className="grid lg:grid-cols-3 gap-4">
         <div className="rounded-box bg-base-100 border border-base-300 p-5">

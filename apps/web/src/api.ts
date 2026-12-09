@@ -1,6 +1,6 @@
 import type { Analisis, CantidadTraslado, DecisionParado, LineaPedido, Modulo, Pedido } from '@baldera/core/tipos';
 import type { RutaGuardada } from '@baldera/core/calculo';
-import type { AvisoLuis, MoverLuis, RespuestaSugerencias, SugerenciaLuis, TrasladoAceptado, TrasladoLuis, VencimientoLuis, VencimientosLuis } from '@baldera/core/luis';
+import type { AvisoLuis, DevolucionClaro, ItemRuta, MoverLuis, RespuestaSugerencias, SugerenciaLuis, TrasladoAceptado, TrasladoLuis, VencimientoLuis, VencimientosLuis } from '@baldera/core/luis';
 
 /** Estado de la conexión con la web de Luis. La llave nunca llega al navegador. */
 export interface EstadoLuis {
@@ -103,6 +103,13 @@ export const api = {
   /** Excel solo con lo aceptado (lo que va a Luis) */
   aceptadosExcelUrl: (m: Modulo, cob: number) => `/api/traslados/excel?modulo=${m}&cob=${cob}&aceptados=1`,
   aceptados: () => pedir<TrasladoAceptado[]>('/api/traslados/aceptados'),
+  /** La Ruta: todo lo que se lleva de los tres módulos (lo mismo que va a Luis) */
+  ruta: (cob: number) => pedir<ItemRuta[]>(`/api/ruta?cob=${cob}`),
+  /** Devolver a Claro: equipos por vencer (uno por IMEI) que van a una oficina central de Claro */
+  devoluciones: () => pedir<DevolucionClaro[]>('/api/devoluciones'),
+  devolver: (x: { imei: string; codigo: string; modelo: string; de: number; a: number; quedan: number | null }) =>
+    pedir<DevolucionClaro[]>('/api/devoluciones', { method: 'PUT', body: JSON.stringify(x) }),
+  quitarDevolucion: (imei: string) => pedir<DevolucionClaro[]>(`/api/devoluciones/${encodeURIComponent(imei)}`, { method: 'DELETE' }),
   /** cantidad null o 0 = quitarlo */
   aceptar: (x: { modulo: Modulo; codigo: string; de: number; a: number; cantidad: number | null; modelo?: string; motivo?: string }) =>
     pedir<TrasladoAceptado[]>('/api/traslados/aceptado', { method: 'PUT', body: JSON.stringify(x) }),
