@@ -219,8 +219,11 @@ function ConexionLuis() {
           : /\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(e.direccion) || !e.direccion ? 'no hace falta (la web de Luis está en esta PC)'
           : <span className="text-warning">falta: desde otra PC hace falta la llave de Jackson (LUIS_API_LLAVE en <span className="font-mono">app\.env</span>)</span>}</span></div>
         {e.conectado && <div className="flex gap-2"><span className="opacity-60 w-28">Permisos</span><span className="text-xs">{e.permisos.join(' · ') || '—'}</span></div>}
+        {e.configurada && <div className="flex gap-2"><span className="opacity-60 w-28">Envío automático</span><span>{e.auto?.activo
+          ? <>sí: la Ruta se le manda sola a Luis cada vez que cambia{e.auto.error ? <span className="text-error text-xs"> · último intento falló: {e.auto.error}</span> : null}</>
+          : 'apagado (LUIS_AUTO=no): se envía con el botón'}</span></div>}
         <div className="flex gap-2"><span className="opacity-60 w-28">Último envío</span><span>{e.ultimoEnvio
-          ? `${new Date(e.ultimoEnvio.cuando).toLocaleString('es-DO')} · ${e.ultimoEnvio.ok ? `${e.ultimoEnvio.filas} traslados, ${e.ultimoEnvio.equipos} equipos${e.ultimoEnvio.cambiaron === false ? ' (Luis ya la tenía)' : ''}` : `falló: ${e.ultimoEnvio.mensaje}`}`
+          ? `${new Date(e.ultimoEnvio.cuando).toLocaleString('es-DO')} · ${e.ultimoEnvio.automatico ? '(sola) ' : ''}${e.ultimoEnvio.ok ? `${e.ultimoEnvio.filas} traslados, ${e.ultimoEnvio.equipos} equipos${e.ultimoEnvio.cambiaron === false ? ' (Luis ya la tenía)' : ''}` : `falló: ${e.ultimoEnvio.mensaje}`}`
           : 'todavía no'}</span></div>
         {!e.configurada && <div className="text-xs opacity-70 pt-1">Para conectar: pon en <span className="font-mono">app\.env</span> la línea <span className="font-mono">LUIS_API_URL=http://127.0.0.1:8002/api/v1</span> si la web de Luis está en esta PC (sin llave). Desde otra PC de la oficina: <span className="font-mono">LUIS_API_URL=http://10.0.0.158:8002/api/v1</span> y la llave de Jackson en <span className="font-mono">LUIS_API_LLAVE=</span> (Luis la crea en Configuración → Carlos y Jackson; solo por la red local). Luego reinicia la web.</div>}
       </div>}

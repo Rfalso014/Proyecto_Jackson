@@ -5,7 +5,9 @@ import type { AvisoLuis, DevolucionClaro, ItemRuta, MoverLuis, RespuestaSugerenc
 /** Estado de la conexión con la web de Luis. La llave nunca llega al navegador. */
 export interface EstadoLuis {
   configurada: boolean; conLlave?: boolean; direccion: string; conectado: boolean; nombre: string | null; permisos: string[]; error: string | null;
-  ultimoEnvio: { cuando: string; filas: number; equipos: number; ok: boolean; recibidas: number | null; cambiaron: boolean | null; mensaje: string } | null;
+  ultimoEnvio: { cuando: string; filas: number; equipos: number; ok: boolean; recibidas: number | null; cambiaron: boolean | null; mensaje: string; automatico?: boolean } | null;
+  /** envío automático de la Ruta a Luis (lo hace el servidor) */
+  auto?: { activo: boolean; error: string | null; esperando: boolean };
 }
 
 async function pedir<T>(url: string, init: RequestInit = {}): Promise<T> {

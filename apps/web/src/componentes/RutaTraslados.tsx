@@ -46,7 +46,9 @@ const aMinutos = (hhmm: string) => { const [h, m] = hhmm.split(':').map(Number);
 interface PasoHoja { n: number; tienda: number; llega: number; min: number; km: number; real: boolean; extra: boolean; deja: Mov[]; recoge: Mov[]; carro: number }
 
 /** Botón «Enviar a Luis» de la ruta (solo si la web de Luis está configurada). */
-export interface EnvioLuisRuta { enviar: () => void; enviando: boolean; conectado: boolean; error: string | null; total: number; ultimo: { ok: boolean; cuando: string; filas: number; mensaje?: string | null } | null }
+export interface EnvioLuisRuta { enviar: () => void; enviando: boolean; conectado: boolean; error: string | null; total: number; ultimo: { ok: boolean; cuando: string; filas: number; mensaje?: string | null; automatico?: boolean } | null;
+  /** el servidor la manda sola cuando cambia */
+  auto?: { activo: boolean; error: string | null; esperando: boolean } }
 
 /** La Ruta junta los tres módulos (Claro, Equipos propios y Accesorios). hecho: traslados que Luis ya marcó hechos (no van). */
 export function RutaTraslados({ hecho, luis }: { hecho?: (m: Traslado) => boolean; luis?: EnvioLuisRuta }) {
@@ -215,6 +217,7 @@ export function RutaTraslados({ hecho, luis }: { hecho?: (m: Traslado) => boolea
           : <Kpi t="Te ahorras" v="—" s="Con estos traslados no hay un orden más corto" />}
       </section>
 
+      {luis && <EstadoEnvioLuis luis={luis} />}
       <p className="text-xs opacity-60 -mt-1">Junta <b>los tres módulos</b> (Claro, Equipos propios y Accesorios): lo que compras (sale del almacén según el reparto), lo que aceptaste en «Mover» y los equipos por vencer que devuelves a Claro. Es lo mismo que le llega a Luis. Toca una parada para verla en el mapa.</p>
 
       <div className="grid lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] gap-5">
@@ -289,17 +292,34 @@ export function RutaTraslados({ hecho, luis }: { hecho?: (m: Traslado) => boolea
   );
 }
 
+const horaCorta = (iso: string) => new Date(iso).toLocaleString('es-DO', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+
+/** Arriba de la Ruta: si se le manda sola a Luis y cuándo fue la última vez. */
+function EstadoEnvioLuis({ luis }: { luis: EnvioLuisRuta }) {
+  const a = luis.auto, u = luis.ultimo;
+  if (!a?.activo) return null;
+  const mal = !luis.conectado || !!a.error;
+  return (
+    <div className={`flex items-center gap-2 text-xs rounded-box border px-3 py-2 ${mal ? 'border-warning/50 bg-warning/10' : 'border-success/40 bg-success/10'}`}>
+      {a.esperando ? <span className="loading loading-spinner loading-xs" /> : <Ico n={mal ? 'alert' : 'check'} className={`w-4 h-4 ${mal ? 'text-warning' : 'text-success'}`} />}
+      <span><b>Se envía sola a Luis</b> cada vez que cambia (por la API). {a.esperando ? 'Enviando los últimos cambios…'
+        : !luis.conectado ? `Sin conexión con Luis: se mandará cuando vuelva${luis.error ? ` (${luis.error})` : ''}.`
+        : a.error ? `El último intento falló: ${a.error} Se vuelve a intentar en unos minutos.`
+        : u?.ok ? `Luis la tiene al día: ${horaCorta(u.cuando)} · ${u.filas} traslados.` : 'Todavía no se ha enviado.'}</span>
+    </div>);
+}
+
 /** «Enviar a Luis»: manda todo lo aceptado (todos los módulos). */
 function BotonLuis({ luis }: { luis: EnvioLuisRuta }) {
   return (
     <div className="flex flex-col">
       <button className="btn btn-sm btn-success" disabled={luis.enviando || !luis.conectado} onClick={luis.enviar}
         title={luis.conectado ? 'Manda a la web de Luis lo mismo que ves en la Ruta, de todos los módulos: lo que compras (del almacén a cada tienda), lo que aceptaste en «Mover» y los equipos que devuelves a Claro. Reemplaza lo que le enviaste antes.' : `Sin conexión con la web de Luis${luis.error ? ': ' + luis.error : ''}`}>
-        {luis.enviando ? <span className="loading loading-spinner loading-xs" /> : <Ico n="upload" className="w-4 h-4" />}Enviar a Luis</button>
+        {luis.enviando ? <span className="loading loading-spinner loading-xs" /> : <Ico n="upload" className="w-4 h-4" />}{luis.auto?.activo ? 'Enviar ahora' : 'Enviar a Luis'}</button>
       <span className={`text-[11px] mt-0.5 ${!luis.conectado || (luis.ultimo && !luis.ultimo.ok) ? 'text-error' : 'opacity-60'}`} title={luis.ultimo?.mensaje || undefined}>
         {!luis.conectado ? 'Sin conexión con Luis'
-          : !luis.ultimo ? 'Todo lo aceptado · aún no enviado'
-          : luis.ultimo.ok ? `Enviado ${new Date(luis.ultimo.cuando).toLocaleString('es-DO', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })} · ${luis.ultimo.filas} traslados` : 'El último envío falló'}</span>
+          : !luis.ultimo ? (luis.auto?.activo ? 'Se envía sola · aún no enviada' : 'Todo lo aceptado · aún no enviado')
+          : luis.ultimo.ok ? `${luis.ultimo.automatico ? 'Enviada sola' : 'Enviado'} ${horaCorta(luis.ultimo.cuando)} · ${luis.ultimo.filas} traslados` : 'El último envío falló'}</span>
     </div>);
 }
 

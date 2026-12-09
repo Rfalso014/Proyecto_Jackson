@@ -15,7 +15,7 @@ const falsoFetch = (async (url: string, init: RequestInit) => { const l = { url:
 beforeAll(async () => {
   db = await abrir({ dir: 'memory://' });
   app = Fastify();
-  registrarLuis(app, db, { fetch: falsoFetch, ms: 200 });
+  registrarLuis(app, db, { fetch: falsoFetch, ms: 200, auto: false });
   await app.ready();
 }, 60_000);
 afterAll(async () => { await app?.close(); await db?.cerrar(); });

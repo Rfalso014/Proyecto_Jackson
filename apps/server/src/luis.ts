@@ -1,12 +1,18 @@
 /* Cliente de la API de la web de Luis (docs/api-luis.md).
    El navegador habla con este servidor y este servidor habla con Luis: la llave (LUIS_API_LLAVE en app\.env) nunca sale de aquí,
    ni en las respuestas al navegador ni en los registros. Si Luis no responde, el resto del Asistente sigue igual. */
+import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { idTrasladoValido, imeiValido, problemaSugerencias, sugerenciasDeRuta, unirSugerencias, LUIS_MAX_NOTA, type RespuestaSugerencias, type SugerenciaLuis } from '@baldera/core/luis';
+import { claveLuis, hechosDeLuis, idTrasladoValido, imeiValido, problemaSugerencias, sugerenciasDeRuta, unirSugerencias, LUIS_MAX_NOTA, type RespuestaSugerencias, type SugerenciaLuis, type TrasladoLuis } from '@baldera/core/luis';
+import type { Modulo } from '@baldera/core/tipos';
 import type { Db } from './db.ts';
-import { itemsRuta, registrar, tiendas } from './datos.ts';
+import { aceptados, guardarAceptado, itemsRuta, registrar, tiendas } from './datos.ts';
 
-export interface OpcionesLuis { fetch?: typeof fetch; ms?: number }
+export interface OpcionesLuis {
+  fetch?: typeof fetch; ms?: number;
+  /** Envío automático de la Ruta a Luis. false = apagado (pruebas). Por defecto espera 20 s sin cambios y revisa cada 5 min. */
+  auto?: false | { esperaMs?: number; revisionMs?: number };
+}
 
 // LUIS_API es el nombre que usa la guía de Luis (CONEXION_JACKSON.md); LUIS_API_URL, el de siempre aquí
 const conf = () => ({ url: (process.env.LUIS_API_URL || process.env.LUIS_API || '').trim().replace(/\/+$/, ''), llave: (process.env.LUIS_API_LLAVE || '').trim() });
@@ -101,11 +107,12 @@ export function registrarLuis(app: FastifyInstance, db: Db, o: OpcionesLuis = {}
     }
   };
   const quien = (req: FastifyRequest) => req.usuario?.usuario;
-  const ultimoEnvio = async () => (await db.q<{ cuando: string; filas: number; equipos: number; ok: boolean; recibidas: number | null; cambiaron: boolean | null; mensaje: string }>(
-    'select cuando, filas, equipos, ok, recibidas, cambiaron, mensaje from luis_envios order by id desc limit 1'))[0] ?? null;
+  const ultimoEnvio = async () => (await db.q<{ cuando: string; filas: number; equipos: number; ok: boolean; recibidas: number | null; cambiaron: boolean | null; mensaje: string; automatico: boolean }>(
+    'select cuando, filas, equipos, ok, recibidas, cambiaron, mensaje, automatico from luis_envios order by id desc limit 1'))[0] ?? null;
+  const estadoAuto = () => ({ activo: autoActivo(), error: auto.error, esperando: !!auto.timer || auto.corriendo });
 
   app.get('/api/luis/estado', async () => {
-    const base = { configurada: configurada(), conLlave: conLlave(), direccion: direccion(), ultimoEnvio: await ultimoEnvio() };
+    const base = { configurada: configurada(), conLlave: conLlave(), direccion: direccion(), ultimoEnvio: await ultimoEnvio(), auto: estadoAuto() };
     if (!base.configurada) return { ...base, conectado: false, nombre: null, permisos: [], error: null };
     try {
       const s = await luis<{ nombre?: string; permisos?: string[] }>('GET', '/salud');
@@ -123,7 +130,7 @@ export function registrarLuis(app: FastifyInstance, db: Db, o: OpcionesLuis = {}
     // solo los campos que acepta Luis (rechaza los de más con 422); los repetidos se suman
     const filas = unirSugerencias(lista as SugerenciaLuis[])
       .map(f => ({ codigo: f.codigo, desde: f.desde, hacia: f.hacia, cantidad: f.cantidad, ...(f.modelo ? { modelo: f.modelo } : {}), ...(f.nota ? { nota: f.nota } : {}) }));
-    return enviar(filas, req);
+    return enviar(filas, quien(req) ?? null);
   }));
 
   /* Envía a Luis lo que Jackson aceptó en «Qué mover» (todos los módulos juntos: cada envío reemplaza el anterior en la web de Luis). */
@@ -133,7 +140,8 @@ export function registrarLuis(app: FastifyInstance, db: Db, o: OpcionesLuis = {}
      - los equipos por vencer que se devuelven a una oficina de Claro. */
   app.post('/api/luis/enviar-aceptados', ruta(async req => {
     const n = Number((req.body as { cob?: unknown } | null)?.cob), cob = isFinite(n) && n > 0 && n <= 365 ? n : 15;
-    return enviar(await listaParaLuis(cob), req);
+    await guardarCob(cob);
+    return enviar(await listaParaLuis(cob), quien(req) ?? null);
   }));
 
   /** Lo mismo que la Ruta (los tres módulos), en el formato de Luis. */
@@ -141,19 +149,111 @@ export function registrarLuis(app: FastifyInstance, db: Db, o: OpcionesLuis = {}
     return sugerenciasDeRuta(await tiendas(db), await itemsRuta(db, cob));
   }
 
-  async function enviar(filas: SugerenciaLuis[], req: FastifyRequest) {
+  const huellaDe = (filas: SugerenciaLuis[]) => createHash('sha256').update(JSON.stringify(filas)).digest('hex');
+
+  async function enviar(filas: SugerenciaLuis[], usuario: string | null, automatico = false) {
     const problema = problemaSugerencias(filas);
     if (problema) throw malo(problema);
-    const equipos = filas.reduce((s, f) => s + f.cantidad, 0);
+    const equipos = filas.reduce((s, f) => s + f.cantidad, 0), huella = huellaDe(filas);
     try {
       const r = await luis<RespuestaSugerencias>('PUT', '/sugerencias', { sugerencias: filas });
-      await db.q('insert into luis_envios (filas, equipos, ok, recibidas, cambiaron, usuario) values ($1,$2,true,$3,$4,$5)', [filas.length, equipos, r?.recibidas ?? null, r?.cambiaron ?? null, quien(req) ?? null]);
-      await registrar(db, 'luis_sugerencias', '', { filas: filas.length, equipos, cambiaron: r?.cambiaron ?? null }, quien(req));
+      await db.q('insert into luis_envios (filas, equipos, ok, recibidas, cambiaron, usuario, huella, automatico) values ($1,$2,true,$3,$4,$5,$6,$7)',
+        [filas.length, equipos, r?.recibidas ?? null, r?.cambiaron ?? null, usuario, huella, automatico]);
+      await registrar(db, automatico ? 'luis_sugerencias_auto' : 'luis_sugerencias', '', { filas: filas.length, equipos, cambiaron: r?.cambiaron ?? null }, usuario ?? undefined);
+      auto.huellaOk = huella; auto.huellaFallo = null; auto.error = null;
       return r;
     } catch (e) {
-      await db.q('insert into luis_envios (filas, equipos, ok, mensaje, usuario) values ($1,$2,false,$3,$4)', [filas.length, equipos, (e as Error).message.slice(0, 500), quien(req) ?? null]);
+      await db.q('insert into luis_envios (filas, equipos, ok, mensaje, usuario, huella, automatico) values ($1,$2,false,$3,$4,$5,$6)',
+        [filas.length, equipos, (e as Error).message.slice(0, 500), usuario, huella, automatico]);
       throw e;
     }
+  }
+
+  /* ---------- Envío automático (pedido del usuario, 9 dic 2026) ----------
+     A medida que Jackson hace cosas (acepta o quita en «Mover», compra, cambia el reparto, devuelve a Claro…) la Ruta se le
+     manda sola a Luis por la API, igual que con el botón:
+     - después de cada cambio en esta web se esperan unos segundos sin cambios, para juntar varios en un solo envío;
+     - cada 5 min se revisa también por si cambió algo sin pasar por la web (un reporte nuevo que llegó solo, el día);
+     - solo se manda si la lista es distinta de la última que Luis recibió (huella), así no le llegan avisos repetidos;
+     - antes se quita de lo aceptado lo que Luis, Carlos o Jackson ya marcaron hecho (como hace el botón), para no revivirlo;
+     - una lista vacía solo se manda si antes se le había mandado algo desde aquí (una instalación nueva no borra lo de Luis);
+     - si Luis no responde, se vuelve a intentar en la próxima revisión; el resto de la web sigue igual.
+     Se apaga con LUIS_AUTO=no en el .env (queda el botón «Enviar a Luis»). */
+  const ESPERA_MS = (o.auto && o.auto.esperaMs) || 20_000, REVISION_MS = (o.auto && o.auto.revisionMs) || 5 * 60_000;
+  const auto = { timer: null as ReturnType<typeof setTimeout> | null, corriendo: false, otraVez: false, cob: null as number | null,
+    huellaOk: null as string | null, huellaFallo: null as string | null, falloCuando: 0, error: null as string | null, listo: false };
+  function autoActivo() { return o.auto !== false && configurada() && (process.env.LUIS_AUTO || '').trim().toLowerCase() !== 'no'; }
+
+  function programar(ms = ESPERA_MS) {
+    if (!autoActivo()) return;
+    if (auto.timer) clearTimeout(auto.timer);
+    auto.timer = setTimeout(() => { auto.timer = null; void enviarAuto(); }, ms);
+    auto.timer.unref?.();
+  }
+
+  async function guardarCob(c: number) {
+    if (!(Number.isInteger(c) && c > 0 && c <= 365) || c === auto.cob) return;
+    auto.cob = c;
+    await db.q('insert into luis_auto (id, cob) values (1, $1) on conflict (id) do update set cob = excluded.cob', [c]);
+    programar();
+  }
+
+  /** Quita de lo aceptado lo que ya está hecho en la web de Luis (marcado después de cargar el reporte de ese módulo). */
+  async function quitarHechos() {
+    const acc = await aceptados(db);
+    if (!acc.length) return;
+    const r = await luis<unknown>('GET', '/traslados?estado=todos');
+    const lista = (Array.isArray(r) ? r : Array.isArray((r as { traslados?: unknown } | null)?.traslados) ? (r as { traslados: unknown[] }).traslados : []) as TrasladoLuis[];
+    const erp = new Map((await tiendas(db)).map(t => [t.id, t.erp]));
+    const hechos = new Map<Modulo, Map<string, unknown>>();
+    for (const x of acc) {
+      if (!hechos.has(x.modulo)) {
+        const c = (await db.q<{ creado: string }>('select creado from cargas where modulo = $1 and colocada order by creado desc limit 1', [x.modulo]))[0]?.creado ?? null;
+        hechos.set(x.modulo, hechosDeLuis(lista, c ? new Date(c).toISOString() : null));
+      }
+      const d = erp.get(x.de), a = erp.get(x.a);
+      if (d && a && hechos.get(x.modulo)!.has(claveLuis(x.codigo, d, a)))
+        await guardarAceptado(db, { modulo: x.modulo, codigo: x.codigo, de: x.de, a: x.a, cantidad: null });
+    }
+  }
+
+  async function enviarAuto() {
+    if (!autoActivo()) return;
+    if (auto.corriendo) { auto.otraVez = true; return; }
+    auto.corriendo = true;
+    try {
+      if (!auto.listo) {   // al arrancar: la última cobertura y lo último que Luis recibió
+        auto.cob ??= (await db.q<{ cob: number }>('select cob from luis_auto where id = 1'))[0]?.cob ?? 15;
+        auto.huellaOk ??= (await db.q<{ huella: string | null }>('select huella from luis_envios where ok order by id desc limit 1'))[0]?.huella ?? null;
+        auto.listo = true;
+      }
+      await quitarHechos();
+      const filas = await listaParaLuis(auto.cob ?? 15), h = huellaDe(filas);
+      if (h === auto.huellaOk) { auto.error = null; return; }
+      if (h === auto.huellaFallo && Date.now() - auto.falloCuando < REVISION_MS - 1000) return;   // ya falló con esto: espera la revisión
+      if (!filas.length && !(await db.q<{ filas: number }>('select filas from luis_envios where ok order by id desc limit 1'))[0]?.filas) { auto.huellaOk = h; return; }
+      try { await enviar(filas, 'automático', true); }
+      catch (e) { auto.huellaFallo = h; auto.falloCuando = Date.now(); auto.error = e instanceof ErrorLuis ? e.message : 'No se pudo enviar a Luis.'; }
+    } catch (e) {
+      auto.error = e instanceof ErrorLuis ? e.message : 'No se pudo preparar el envío a Luis.';
+    } finally {
+      auto.corriendo = false;
+      if (auto.otraVez) { auto.otraVez = false; programar(2_000); }
+    }
+  }
+
+  if (o.auto !== false) {
+    // cualquier cambio hecho en esta web (no las consultas ni lo que va directo a Luis) puede cambiar la Ruta
+    app.addHook('onResponse', async (req, rep) => {
+      const url = req.url;
+      if (req.method === 'GET') { if (url.startsWith('/api/ruta?')) await guardarCob(Number((req.query as { cob?: string }).cob)); return; }
+      if (rep.statusCode >= 400 || !url.startsWith('/api/') || url.startsWith('/api/luis/')) return;
+      programar();
+    });
+    const revision = setInterval(() => programar(0), REVISION_MS);
+    revision.unref?.();
+    app.addHook('onClose', async () => { clearInterval(revision); if (auto.timer) clearTimeout(auto.timer); });
+    programar(Math.min(ESPERA_MS, 15_000));   // al arrancar, por si algo cambió mientras estaba apagada
   }
 
   app.get('/api/luis/traslados', ruta(async req => {

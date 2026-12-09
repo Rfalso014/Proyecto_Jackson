@@ -31,7 +31,7 @@ function porOrigenDe<T extends { m: Traslado }>(lista: T[]): [number, T[]][] {
 export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: (c: { asunto: string; cuerpo: string }, excelUrl: string) => void }) {
   const { modulo, modelos, ctx, lineas, abrirModelo, an, aviso } = useEstado();
   const qc = useQueryClient();
-  const qLuis = useQuery({ queryKey: ['luis', 'estado'], queryFn: api.luisEstado, staleTime: 60_000, retry: false });
+  const qLuis = useQuery({ queryKey: ['luis', 'estado'], queryFn: api.luisEstado, staleTime: 20_000, retry: false, refetchInterval: 30_000 });   // el envío automático lo hace el servidor
   const conLuis = !!qLuis.data?.configurada;
   const [enviando, setEnviando] = useState(false);
   const [solo, setSolo] = useState(true);
@@ -197,7 +197,7 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
       </div>}
 
       {pestana === 'ruta' ? <RutaTraslados hecho={esHecho}
-          luis={conLuis ? { enviar: enviarALuis, enviando, conectado: !!qLuis.data?.conectado, error: qLuis.data?.error ?? null, ultimo: ultimo ?? null, total: nRuta } : undefined} />
+          luis={conLuis ? { enviar: enviarALuis, enviando, conectado: !!qLuis.data?.conectado, error: qLuis.data?.error ?? null, ultimo: ultimo ?? null, total: nRuta, auto: qLuis.data?.auto } : undefined} />
         : filtro === 'sd' ? <SinDestino lista={sinDestino} />
         : filtro === 'elegido' && !nPorTipo.get('elegido') ? <div className="rounded-box border border-base-300 p-10 text-center opacity-70">Todavía no elegiste ninguno. En «Sin destino», pulsa «→ tienda» o «→ Almacén» en un parado.</div>
         : !gruposVista.length ? <div className="rounded-box border border-base-300 p-10 text-center opacity-70">No hay traslados con estos filtros.</div>
