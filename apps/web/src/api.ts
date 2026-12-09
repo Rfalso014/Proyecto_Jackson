@@ -210,8 +210,8 @@ export const api = {
   luisEstado: () => pedir<EstadoLuis>('/api/luis/estado'),
   /** Enlace para Luis: la dirección de esta PC que Luis pega en su web para leer la Ruta */
   luisEnlace: () => pedir<EnlaceLuis>('/api/luis/enlace'),
-  /** Conexión con Luis desde Ajustes: la llave va al servidor y nunca vuelve */
-  luisConexion: (x: { url: string; llave?: string; quitarLlave?: boolean }) => pedir<{ ok: boolean }>('/api/luis/conexion', { method: 'PUT', body: JSON.stringify(x) }),
+  /** Conexión con Luis desde Ajustes: solo la dirección de su API */
+  luisConexion: (x: { url: string }) => pedir<{ ok: boolean }>('/api/luis/conexion', { method: 'PUT', body: JSON.stringify(x) }),
   luisConexionQuitar: () => pedir<{ ok: boolean }>('/api/luis/conexion', { method: 'DELETE', body: JSON.stringify({}) }),
   luisEnlaceNuevo: () => pedir<EnlaceLuis>('/api/luis/enlace/nuevo', { method: 'POST', body: JSON.stringify({}) }),
   luisEnviarSugerencias: (sugerencias: SugerenciaLuis[]) => pedir<RespuestaSugerencias>('/api/luis/sugerencias', { method: 'PUT', body: JSON.stringify({ sugerencias }) }),

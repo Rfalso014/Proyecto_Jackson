@@ -19,9 +19,8 @@ export interface OpcionesLuis {
    LUIS_API es el nombre que usa la guía de Luis (CONEXION_JACKSON.md); LUIS_API_URL, el de siempre aquí. */
 let deAjustes: { url: string; llave: string } | null = null;
 const limpiarUrl = (u: string) => u.trim().replace(/\/+$/, '');
-const conf = () => deAjustes
-  ? { url: limpiarUrl(deAjustes.url), llave: deAjustes.llave.trim() }
-  : { url: limpiarUrl(process.env.LUIS_API_URL || process.env.LUIS_API || ''), llave: (process.env.LUIS_API_LLAVE || '').trim() };
+// En Ajustes solo va la dirección; la llave (si alguna vez hace falta) solo puede venir del .env, nunca de la web.
+const conf = () => ({ url: limpiarUrl(deAjustes ? deAjustes.url : process.env.LUIS_API_URL || process.env.LUIS_API || ''), llave: (process.env.LUIS_API_LLAVE || '').trim() });
 /** Solo para las pruebas. */
 export const olvidarConexionDeAjustes = () => { deAjustes = null; };
 export const origenConexion = (): 'ajustes' | 'env' | null => deAjustes ? 'ajustes' : conf().url ? 'env' : null;
@@ -82,7 +81,7 @@ export async function llamarLuis<T>(metodo: string, ruta: string, cuerpo?: unkno
       if (llave) { llaveMala = { huella: huella(llave), hasta: Date.now() + PAUSA_LLAVE_MS }; throw new ErrorLuis(502, MSG_LLAVE_MALA); }
       throw new ErrorLuis(502, esLocal(url)
         ? 'Luis no reconoció a la web de Jackson (falta X-Sistema o su web ahora pide llave).'
-        : 'Luis pide la llave: desde otra PC hace falta. Pídele a Luis la llave de Jackson y ponla en LUIS_API_LLAVE en app\\.env (nunca en el código).');
+        : 'La API de Luis no deja entrar desde otra PC sin llave. Lo de Jackson igual le llega a Luis por el «Enlace para Luis» (Ajustes), que su web lee sola; para recibir de Luis desde esta PC, Luis tiene que permitir la entrada de Jackson sin llave.');
     // p. ej. «solo puede entrar por la red local» (llegó por Tailscale o internet)
     case 403: throw new ErrorLuis(403, detalle ? `Luis: ${detalle}` : 'Jackson no puede hacer eso en la web de Luis.');
     case 422: throw new ErrorLuis(422, detalle || 'Luis dice que los datos no son válidos.', errores);
@@ -121,8 +120,8 @@ export function registrarLuis(app: FastifyInstance, db: Db, o: OpcionesLuis = {}
   const estadoAuto = () => ({ activo: autoActivo(), error: auto.error, esperando: !!auto.timer || auto.corriendo });
 
   /* ---------- Conexión puesta desde Ajustes (recibir y enviar desde cualquier PC) ----------
-     Se pega la dirección de la API de Luis y la llave de Jackson (la crea Luis en Configuración → Carlos y Jackson).
-     Se guarda en el servidor; la llave nunca vuelve al navegador ni sale en los registros. */
+     Solo se pega la dirección de la API de Luis (sin llave); se guarda en el servidor y tiene prioridad sobre el .env.
+     Lo de Jackson le llega a Luis también por el «Enlace para Luis», que su web lee sola. */
   const cargada = (async () => {
     try { const r = (await db.q<{ url: string; llave: string }>('select url, llave from conexion_luis where id = 1'))[0]; if (r) deAjustes = r; }
     catch { /* base vieja sin la tabla: se usa el .env */ }
@@ -130,22 +129,18 @@ export function registrarLuis(app: FastifyInstance, db: Db, o: OpcionesLuis = {}
 
   app.put('/api/luis/conexion', ruta(async req => {
     await cargada;
-    const b = (req.body ?? {}) as { url?: unknown; llave?: unknown; quitarLlave?: unknown };
+    // solo la dirección (decisión del usuario, 9 dic 2026: «quita la llave, simplemente URL»)
+    const b = (req.body ?? {}) as { url?: unknown };
     const url = typeof b.url === 'string' ? limpiarUrl(b.url) : '';
     let u: URL;
     try { u = new URL(url); } catch { throw malo('La dirección no es válida. Debe ser como http://10.0.0.158:8002/api/v1'); }
     if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.search || u.hash || url.length > 300)
       throw malo('La dirección no es válida. Debe ser como http://10.0.0.158:8002/api/v1 (sin usuario, clave ni «?»).');
-    if (b.llave !== undefined && typeof b.llave !== 'string') throw malo('La llave no es válida.');
-    const nueva = typeof b.llave === 'string' ? b.llave.trim() : '';
-    if (nueva.length > 500 || /\s/.test(nueva)) throw malo('La llave no es válida: cópiala completa, sin espacios.');
-    // llave vacía = se deja la que había (salvo que se pida quitarla)
-    const llave = b.quitarLlave === true ? '' : nueva || deAjustes?.llave || (deAjustes ? '' : (process.env.LUIS_API_LLAVE || '').trim());
-    await db.q(`insert into conexion_luis (id, url, llave) values (1, $1, $2) on conflict (id) do update set url = excluded.url, llave = excluded.llave, actualizado = now()`, [url, llave]);
-    deAjustes = { url, llave };
+    await db.q(`insert into conexion_luis (id, url, llave) values (1, $1, '') on conflict (id) do update set url = excluded.url, llave = '', actualizado = now()`, [url]);
+    deAjustes = { url, llave: '' };
     olvidarLlaveMala();
     auto.huellaFallo = null; auto.error = null;
-    await registrar(db, 'luis_conexion', '', { direccion: direccion(), conLlave: !!llave }, quien(req));   // nunca la llave
+    await registrar(db, 'luis_conexion', '', { direccion: direccion() }, quien(req));
     programar(3_000);   // con la conexión nueva, manda la Ruta si cambió
     return { ok: true };
   }));

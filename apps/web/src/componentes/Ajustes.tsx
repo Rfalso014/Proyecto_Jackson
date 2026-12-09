@@ -240,19 +240,17 @@ function EnlaceParaLuis() {
     </Seccion>);
 }
 
-/* Recibir y enviar desde cualquier PC: se pega la dirección de la API de Luis y la llave de Jackson (la crea Luis en
-   Configuración → Carlos y Jackson). Se guardan en el servidor de esta web; la llave no se vuelve a mostrar. */
+/* Recibir desde cualquier PC: solo se pega la dirección de la API de Luis (sin llave). Se guarda en el servidor de esta web. */
 function FormConexionLuis({ e }: { e: EstadoLuis }) {
   const { aviso } = useEstado();
   const qc = useQueryClient();
   const [abierto, setAbierto] = useState(!e.configurada);
   const [url, setUrl] = useState(e.direccion || 'http://10.0.0.158:8002/api/v1');
-  const [llave, setLlave] = useState(''), [guardando, setGuardando] = useState(false);
-  const guardar = async (extra: { quitarLlave?: boolean } = {}) => {
+  const [guardando, setGuardando] = useState(false);
+  const guardar = async () => {
     setGuardando(true);
     try {
-      await api.luisConexion({ url, ...(llave ? { llave } : {}), ...extra });
-      setLlave('');
+      await api.luisConexion({ url });
       const r = await qc.fetchQuery({ queryKey: ['luis', 'estado'], queryFn: api.luisEstado, staleTime: 0 });
       qc.invalidateQueries({ queryKey: ['luis'] });
       aviso(r.conectado ? `Conectado con Luis${r.nombre ? ` · ${r.nombre}` : ''}` : `Guardado, pero sin conexión: ${r.error || 'Luis no responde'}`, r.conectado ? 'success' : 'warning');
@@ -267,27 +265,23 @@ function FormConexionLuis({ e }: { e: EstadoLuis }) {
   };
   if (!abierto) return (
     <div className="flex gap-2 items-center pt-1">
-      <button className="btn btn-sm btn-ghost border border-base-300" onClick={() => { setUrl(e.direccion || url); setAbierto(true); }}><Ico n="key" className="w-4 h-4" />Cambiar dirección o llave</button>
+      <button className="btn btn-sm btn-ghost border border-base-300" onClick={() => { setUrl(e.direccion || url); setAbierto(true); }}><Ico n="link" className="w-4 h-4" />Cambiar dirección</button>
       <span className="text-xs opacity-60">{e.origen === 'ajustes' ? 'Puesta aquí, en Ajustes.' : e.origen === 'env' ? 'Viene del archivo .env.' : ''}</span>
     </div>);
   return (
     <div className="rounded-box border border-base-300 p-3 space-y-2 mt-1">
-      <div className="text-xs opacity-70">Para <b>recibir y enviar</b> desde la PC donde esté esta web. Luis ve su dirección y crea la llave de Jackson en su web: <i>Configuración → Carlos y Jackson</i>. En la misma PC de Luis no hace falta llave.</div>
+      <div className="text-xs opacity-70">Para <b>recibir</b> de Luis desde la PC donde esté esta web: solo la dirección de su API (Luis la ve en su web: <i>Configuración → Carlos y Jackson</i>). Para que a Luis le llegue lo de Jackson, pásale el <b>Enlace para Luis</b> de abajo.</div>
       <label className="flex flex-col gap-1 max-w-xl"><span className="text-xs opacity-70">Dirección de la API de Luis</span>
         <input className="input input-sm input-bordered font-mono text-xs" value={url} onChange={ev => setUrl(ev.target.value)} placeholder="http://10.0.0.158:8002/api/v1" spellCheck={false} /></label>
-      <label className="flex flex-col gap-1 max-w-xl"><span className="text-xs opacity-70">Llave de Jackson {e.conLlave ? '(ya hay una: déjalo vacío para no cambiarla)' : ''}</span>
-        <input className="input input-sm input-bordered font-mono text-xs" type="password" autoComplete="off" value={llave} onChange={ev => setLlave(ev.target.value)} placeholder={e.conLlave ? '•••••••• guardada' : 'Pega aquí la llave que te dio Luis'} spellCheck={false} /></label>
       <div className="flex gap-2 flex-wrap items-center">
         <button className="btn btn-sm btn-primary" disabled={guardando || !url.trim()} onClick={() => guardar()}>{guardando ? <span className="loading loading-spinner loading-xs" /> : <Ico n="check" className="w-4 h-4" />}Guardar y probar</button>
-        {e.conLlave && <button className="btn btn-sm btn-ghost" disabled={guardando} onClick={() => guardar({ quitarLlave: true })}>Quitar la llave</button>}
         {e.origen === 'ajustes' && <button className="btn btn-sm btn-ghost text-error" disabled={guardando} onClick={quitar}>Quitar conexión</button>}
         {e.configurada && <button className="btn btn-sm btn-ghost" onClick={() => setAbierto(false)}>Cancelar</button>}
       </div>
-      <div className="text-[11px] opacity-60">La llave se guarda en el servidor de esta web y no se vuelve a mostrar. Si Luis la rechaza, no se insiste por 15 minutos (Luis la bloquearía).</div>
     </div>);
 }
 
-/* Conexión con la web de Luis: solo muestra el estado. La dirección y la llave se ponen en app\.env; la llave nunca se muestra. */
+/* Conexión con la web de Luis: el estado y la dirección (se cambia aquí mismo). */
 function ConexionLuis() {
   const { aviso } = useEstado();
   const q = useQuery({ queryKey: ['luis', 'estado'], queryFn: api.luisEstado, staleTime: 60_000, retry: false });
@@ -306,9 +300,6 @@ function ConexionLuis() {
           {!e.configurada ? <span className="badge badge-ghost">sin configurar</span> : e.conectado ? <span className="badge badge-success">conectado{e.nombre ? ` · ${e.nombre}` : ''}</span> : <span className="badge badge-warning">sin conexión</span>}
           {e.error && <span className="text-error text-xs">{e.error}</span>}</div>
         <div className="flex gap-2"><span className="opacity-60 w-28">Dirección</span><span className="font-mono text-xs">{e.direccion || '—'}</span></div>
-        <div className="flex gap-2"><span className="opacity-60 w-28">Llave</span><span>{e.conLlave ? 'configurada'
-          : /\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(e.direccion) || !e.direccion ? 'no hace falta (la web de Luis está en esta PC)'
-          : <span className="text-warning">falta: desde otra PC hace falta la llave de Jackson (LUIS_API_LLAVE en <span className="font-mono">app\.env</span>)</span>}</span></div>
         {e.conectado && <div className="flex gap-2"><span className="opacity-60 w-28">Permisos</span><span className="text-xs">{e.permisos.join(' · ') || '—'}</span></div>}
         {e.configurada && <div className="flex gap-2"><span className="opacity-60 w-28">Envío automático</span><span>{e.auto?.activo
           ? <>sí: la Ruta se le manda sola a Luis cada vez que cambia{e.auto.error ? <span className="text-error text-xs"> · último intento falló: {e.auto.error}</span> : null}</>
