@@ -1,7 +1,8 @@
 /* Cliente de la API de la web de Luis (docs/api-luis.md).
    El navegador habla con este servidor y este servidor habla con Luis: la llave (LUIS_API_LLAVE en app\.env) nunca sale de aquí,
    ni en las respuestas al navegador ni en los registros. Si Luis no responde, el resto del Asistente sigue igual. */
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { hostname, networkInterfaces } from 'node:os';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { claveLuis, hechosDeLuis, idTrasladoValido, imeiValido, problemaSugerencias, sugerenciasDeRuta, unirSugerencias, LUIS_MAX_NOTA, type RespuestaSugerencias, type SugerenciaLuis, type TrasladoLuis } from '@baldera/core/luis';
 import type { Modulo } from '@baldera/core/tipos';
@@ -14,8 +15,16 @@ export interface OpcionesLuis {
   auto?: false | { esperaMs?: number; revisionMs?: number };
 }
 
-// LUIS_API es el nombre que usa la guía de Luis (CONEXION_JACKSON.md); LUIS_API_URL, el de siempre aquí
-const conf = () => ({ url: (process.env.LUIS_API_URL || process.env.LUIS_API || '').trim().replace(/\/+$/, ''), llave: (process.env.LUIS_API_LLAVE || '').trim() });
+/* De dónde sale la conexión: lo que se puso en Ajustes (tabla conexion_luis, guardado en el servidor) o, si no hay, el .env.
+   LUIS_API es el nombre que usa la guía de Luis (CONEXION_JACKSON.md); LUIS_API_URL, el de siempre aquí. */
+let deAjustes: { url: string; llave: string } | null = null;
+const limpiarUrl = (u: string) => u.trim().replace(/\/+$/, '');
+const conf = () => deAjustes
+  ? { url: limpiarUrl(deAjustes.url), llave: deAjustes.llave.trim() }
+  : { url: limpiarUrl(process.env.LUIS_API_URL || process.env.LUIS_API || ''), llave: (process.env.LUIS_API_LLAVE || '').trim() };
+/** Solo para las pruebas. */
+export const olvidarConexionDeAjustes = () => { deAjustes = null; };
+export const origenConexion = (): 'ajustes' | 'env' | null => deAjustes ? 'ajustes' : conf().url ? 'env' : null;
 /** Dos formas de entrar (CONEXION_JACKSON.md de Luis):
  *  - En la PC de Luis (http://127.0.0.1:8002/api/v1): sin llave, con «X-Sistema: jackson».
  *  - Desde otra PC de la oficina (http://10.0.0.158:8002/api/v1, solo red local): con la llave de Jackson en cada pedido. */
@@ -111,8 +120,48 @@ export function registrarLuis(app: FastifyInstance, db: Db, o: OpcionesLuis = {}
     'select cuando, filas, equipos, ok, recibidas, cambiaron, mensaje, automatico from luis_envios order by id desc limit 1'))[0] ?? null;
   const estadoAuto = () => ({ activo: autoActivo(), error: auto.error, esperando: !!auto.timer || auto.corriendo });
 
+  /* ---------- Conexión puesta desde Ajustes (recibir y enviar desde cualquier PC) ----------
+     Se pega la dirección de la API de Luis y la llave de Jackson (la crea Luis en Configuración → Carlos y Jackson).
+     Se guarda en el servidor; la llave nunca vuelve al navegador ni sale en los registros. */
+  const cargada = (async () => {
+    try { const r = (await db.q<{ url: string; llave: string }>('select url, llave from conexion_luis where id = 1'))[0]; if (r) deAjustes = r; }
+    catch { /* base vieja sin la tabla: se usa el .env */ }
+  })();
+
+  app.put('/api/luis/conexion', ruta(async req => {
+    await cargada;
+    const b = (req.body ?? {}) as { url?: unknown; llave?: unknown; quitarLlave?: unknown };
+    const url = typeof b.url === 'string' ? limpiarUrl(b.url) : '';
+    let u: URL;
+    try { u = new URL(url); } catch { throw malo('La dirección no es válida. Debe ser como http://10.0.0.158:8002/api/v1'); }
+    if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.search || u.hash || url.length > 300)
+      throw malo('La dirección no es válida. Debe ser como http://10.0.0.158:8002/api/v1 (sin usuario, clave ni «?»).');
+    if (b.llave !== undefined && typeof b.llave !== 'string') throw malo('La llave no es válida.');
+    const nueva = typeof b.llave === 'string' ? b.llave.trim() : '';
+    if (nueva.length > 500 || /\s/.test(nueva)) throw malo('La llave no es válida: cópiala completa, sin espacios.');
+    // llave vacía = se deja la que había (salvo que se pida quitarla)
+    const llave = b.quitarLlave === true ? '' : nueva || deAjustes?.llave || (deAjustes ? '' : (process.env.LUIS_API_LLAVE || '').trim());
+    await db.q(`insert into conexion_luis (id, url, llave) values (1, $1, $2) on conflict (id) do update set url = excluded.url, llave = excluded.llave, actualizado = now()`, [url, llave]);
+    deAjustes = { url, llave };
+    olvidarLlaveMala();
+    auto.huellaFallo = null; auto.error = null;
+    await registrar(db, 'luis_conexion', '', { direccion: direccion(), conLlave: !!llave }, quien(req));   // nunca la llave
+    programar(3_000);   // con la conexión nueva, manda la Ruta si cambió
+    return { ok: true };
+  }));
+
+  app.delete('/api/luis/conexion', ruta(async req => {
+    await cargada;
+    await db.q('delete from conexion_luis where id = 1');
+    deAjustes = null;
+    olvidarLlaveMala();
+    await registrar(db, 'luis_conexion_quitada', '', {}, quien(req));
+    return { ok: true };
+  }));
+
   app.get('/api/luis/estado', async () => {
-    const base = { configurada: configurada(), conLlave: conLlave(), direccion: direccion(), ultimoEnvio: await ultimoEnvio(), auto: estadoAuto() };
+    await cargada;
+    const base = { configurada: configurada(), conLlave: conLlave(), direccion: direccion(), origen: origenConexion(), ultimoEnvio: await ultimoEnvio(), auto: estadoAuto() };
     if (!base.configurada) return { ...base, conectado: false, nombre: null, permisos: [], error: null };
     try {
       const s = await luis<{ nombre?: string; permisos?: string[] }>('GET', '/salud');
@@ -218,6 +267,7 @@ export function registrarLuis(app: FastifyInstance, db: Db, o: OpcionesLuis = {}
   }
 
   async function enviarAuto() {
+    await cargada;
     if (!autoActivo()) return;
     if (auto.corriendo) { auto.otraVez = true; return; }
     auto.corriendo = true;
@@ -241,6 +291,57 @@ export function registrarLuis(app: FastifyInstance, db: Db, o: OpcionesLuis = {}
       if (auto.otraVez) { auto.otraVez = false; programar(2_000); }
     }
   }
+
+  /* ---------- Enlace para Luis (pedido del usuario, 9 dic 2026) ----------
+     La web de Jackson puede estar instalada en cualquier PC. En Ajustes se muestra un enlace (la dirección de esta PC en la red
+     + una clave al azar) que Luis copia y pega en su web: su web lee de aquí la Ruta, la misma lista que «Enviar a Luis»
+     (formato en docs/enlace-para-luis.md). Solo lectura. Crear un enlace nuevo deja sin servir el anterior. */
+  async function claveEnlace(nueva = false): Promise<{ clave: string; creado: string }> {
+    const ya = nueva ? undefined : (await db.q<{ clave: string; creado: string }>('select clave, creado from enlace_luis where id = 1'))[0];
+    if (ya) return ya;
+    const clave = randomBytes(24).toString('base64url');
+    return (await db.q<{ clave: string; creado: string }>(
+      `insert into enlace_luis (id, clave) values (1, $1) on conflict (id) do update set clave = excluded.clave, creado = now() returning clave, creado`, [clave]))[0];
+  }
+  const iguales = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
+
+  /** Las direcciones de esta PC en la red (la de la oficina primero; Tailscale y las virtuales al final). */
+  function direccionesRed(): { ip: string; red: string; principal: boolean }[] {
+    const out: { ip: string; red: string; principal: boolean }[] = [];
+    for (const [nombre, lista] of Object.entries(networkInterfaces())) for (const d of lista ?? []) {
+      if (d.family !== 'IPv4' || d.internal) continue;
+      const rara = /vethernet|virtual|vmware|vbox|wsl|hyper-v|tailscale|zerotier|docker|loopback/i.test(nombre) || d.address.startsWith('100.') || d.address.startsWith('169.254.');
+      out.push({ ip: d.address, red: nombre, principal: !rara });
+    }
+    return out.sort((a, b) => Number(b.principal) - Number(a.principal));
+  }
+
+  const enlaces = (puerto: number, clave: string) => direccionesRed().map(d => ({ url: `http://${d.ip}:${puerto}/para-luis/${clave}`, red: d.red, principal: d.principal }));
+  let ultimaLectura: { cuando: string; ip: string; traslados: number } | null = null;
+
+  app.get('/api/luis/enlace', async req => {
+    const { clave, creado } = await claveEnlace();
+    return { enlaces: enlaces(req.socket.localPort ?? 5180, clave), creado, pc: hostname(), ultimaLectura };
+  });
+  app.post('/api/luis/enlace/nuevo', async req => {
+    const { clave, creado } = await claveEnlace(true);
+    ultimaLectura = null;
+    await registrar(db, 'luis_enlace_nuevo', '', {}, quien(req));
+    return { enlaces: enlaces(req.socket.localPort ?? 5180, clave), creado, pc: hostname(), ultimaLectura };
+  });
+
+  // lo que lee la web de Luis (fuera de /api: no pide sesión de esta web; lo protege la clave del enlace)
+  app.get('/para-luis/:clave', async (req, rep) => {
+    rep.header('Cache-Control', 'no-store').header('X-Content-Type-Options', 'nosniff');
+    const dada = String((req.params as { clave?: string }).clave ?? '');
+    if (!iguales(dada, (await claveEnlace()).clave))
+      return rep.code(404).send({ error: 'Enlace no válido: pídele a Jackson el enlace nuevo (Ajustes › Conexión con Luis › Enlace para Luis).' });
+    const cob = auto.cob ?? (await db.q<{ cob: number }>('select cob from luis_auto where id = 1'))[0]?.cob ?? 15;
+    const sugerencias = await listaParaLuis(cob);
+    ultimaLectura = { cuando: new Date().toISOString(), ip: req.ip, traslados: sugerencias.length };   // no va a eventos: Luis puede leer cada minuto
+    return { sistema: 'jackson', version: 1, pc: hostname(), generado: new Date().toISOString(), huella: huellaDe(sugerencias),
+      traslados: sugerencias.length, equipos: sugerencias.reduce((s, f) => s + f.cantidad, 0), sugerencias };
+  });
 
   if (o.auto !== false) {
     // cualquier cambio hecho en esta web (no las consultas ni lo que va directo a Luis) puede cambiar la Ruta

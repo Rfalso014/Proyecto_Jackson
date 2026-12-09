@@ -2,7 +2,7 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { abrir, type Db } from '../src/db.ts';
-import { olvidarLlaveMala, registrarLuis } from '../src/luis.ts';
+import { olvidarConexionDeAjustes, olvidarLlaveMala, registrarLuis } from '../src/luis.ts';
 
 const LLAVE = 'llave-de-prueba-que-nunca-debe-salir-1234567890';
 const URL_LUIS = 'http://luis.test:8002/api/v1';
@@ -22,7 +22,7 @@ afterAll(async () => { await app?.close(); await db?.cerrar(); });
 beforeEach(() => { olvidarLlaveMala(); process.env.LUIS_API_URL = URL_LUIS; process.env.LUIS_API_LLAVE = LLAVE; llamadas = []; responder = () => json(200, {}); });
 afterEach(() => { delete process.env.LUIS_API_URL; delete process.env.LUIS_API_LLAVE; });
 
-const pedir = (method: 'GET' | 'PUT' | 'POST' | 'PATCH', url: string, payload?: unknown) => app.inject({ method, url, payload: payload as object });
+const pedir = (method: 'GET' | 'PUT' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: unknown) => app.inject({ method, url, payload: payload as object });
 const fila = { codigo: '7013266', desde: 'BCN GURABO', hacia: 'BCN JUMBO MOCA', cantidad: 2, modelo: 'Samsung A15 Negro', nota: 'parado' };
 
 describe('conexión con Luis', () => {
@@ -298,5 +298,77 @@ describe('«Enviar a Luis» manda lo mismo que la Ruta', () => {
     expect(items.some(i => i.modulo === 'ep' && i.tipo === 'pedido')).toBe(true);
     expect((await D.quitarDevolucion(db, '111111111111111')).map(d => d.imei)).toEqual(['222222222222222']);
     await D.quitarDevolucion(db, '222222222222222');
+  });
+});
+
+describe('enlace para Luis (su web lee la Ruta de aquí)', () => {
+  it('da un enlace con la dirección de esta PC y una clave; con la clave se lee la Ruta en el formato de PUT /sugerencias', async () => {
+    const e = (await pedir('GET', '/api/luis/enlace')).json() as { enlaces: { url: string }[]; creado: string };
+    expect(e.enlaces.length).toBeGreaterThan(0);
+    const url = e.enlaces[0].url, camino = new URL(url).pathname;
+    expect(url).toMatch(/^http:\/\/\d+\.\d+\.\d+\.\d+:\d+\/para-luis\/[\w-]{20,}$/);
+    const r = await app.inject({ method: 'GET', url: camino });
+    expect(r.statusCode).toBe(200);
+    expect(r.headers['cache-control']).toBe('no-store');
+    expect(r.json()).toMatchObject({ sistema: 'jackson', version: 1 });
+    expect(Array.isArray(r.json().sugerencias)).toBe(true);
+    expect(llamadas).toHaveLength(0);   // leer el enlace no le pregunta nada a Luis
+  });
+
+  it('con otra clave: 404; «Crear enlace nuevo» deja sin servir el anterior', async () => {
+    expect((await app.inject({ method: 'GET', url: '/para-luis/no-es-la-clave' })).statusCode).toBe(404);
+    const viejo = new URL(((await pedir('GET', '/api/luis/enlace')).json() as { enlaces: { url: string }[] }).enlaces[0].url).pathname;
+    const nuevo = new URL(((await pedir('POST', '/api/luis/enlace/nuevo', {})).json() as { enlaces: { url: string }[] }).enlaces[0].url).pathname;
+    expect(nuevo).not.toBe(viejo);
+    expect((await app.inject({ method: 'GET', url: viejo })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: nuevo })).statusCode).toBe(200);
+    const e = (await pedir('GET', '/api/luis/enlace')).json() as { ultimaLectura: { traslados: number } | null };
+    expect(e.ultimaLectura).not.toBeNull();
+  });
+});
+
+describe('conexión puesta desde Ajustes (recibir y enviar desde cualquier PC)', () => {
+  const OTRA = 'otra-llave-desde-ajustes-0987654321';
+  afterEach(async () => { await pedir('DELETE', '/api/luis/conexion', {}); olvidarConexionDeAjustes(); });
+
+  it('se guarda la dirección y la llave; se usan en vez del .env y la llave nunca vuelve', async () => {
+    delete process.env.LUIS_API_URL; delete process.env.LUIS_API_LLAVE;
+    let r = await pedir('PUT', '/api/luis/conexion', { url: 'http://10.0.0.158:8002/api/v1/', llave: OTRA });
+    expect(r.statusCode).toBe(200);
+    expect(r.body).not.toContain(OTRA);
+    responder = () => json(200, { ok: true, sistema: 'jackson', nombre: 'Jackson (compras)', permisos: ['traslados.ver'] });
+    r = await pedir('GET', '/api/luis/estado');
+    expect(r.json()).toMatchObject({ configurada: true, conLlave: true, conectado: true, origen: 'ajustes', direccion: 'http://10.0.0.158:8002/api/v1' });
+    expect(r.body).not.toContain(OTRA);
+    expect(llamadas.at(-1)!.url).toBe('http://10.0.0.158:8002/api/v1/salud');
+    expect((llamadas.at(-1)!.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${OTRA}`);
+    // recibir: los traslados de Luis llegan con esa conexión
+    responder = () => json(200, { traslados: [] });
+    expect((await pedir('GET', '/api/luis/traslados')).statusCode).toBe(200);
+    expect(llamadas.at(-1)!.url).toBe('http://10.0.0.158:8002/api/v1/traslados?estado=pendiente');
+    const ev = await db.q<{ detalle: unknown }>(`select detalle from eventos where tipo = 'luis_conexion'`);
+    expect(JSON.stringify(ev)).not.toContain(OTRA);
+  });
+
+  it('cambiar solo la dirección deja la llave; «quitar la llave» la borra; quitar la conexión vuelve al .env', async () => {
+    await pedir('PUT', '/api/luis/conexion', { url: 'http://10.0.0.158:8002/api/v1', llave: OTRA });
+    await pedir('PUT', '/api/luis/conexion', { url: 'http://10.0.0.159:8002/api/v1' });
+    let e = (await pedir('GET', '/api/luis/estado')).json();
+    expect(e).toMatchObject({ conLlave: true, direccion: 'http://10.0.0.159:8002/api/v1' });
+    await pedir('PUT', '/api/luis/conexion', { url: 'http://127.0.0.1:8002/api/v1', quitarLlave: true });
+    e = (await pedir('GET', '/api/luis/estado')).json();
+    expect(e).toMatchObject({ conLlave: false, origen: 'ajustes' });
+    await pedir('DELETE', '/api/luis/conexion', {});
+    e = (await pedir('GET', '/api/luis/estado')).json();
+    expect(e).toMatchObject({ origen: 'env', direccion: URL_LUIS, conLlave: true });
+  });
+
+  it('rechaza direcciones malas (400) sin guardar nada', async () => {
+    for (const url of ['', 'no es url', 'ftp://10.0.0.158/api', 'http://usuario:clave@10.0.0.158:8002/api/v1', 'http://10.0.0.158:8002/api/v1?x=1']) {
+      const r = await pedir('PUT', '/api/luis/conexion', { url });
+      expect(r.statusCode).toBe(400);
+    }
+    expect((await pedir('PUT', '/api/luis/conexion', { url: 'http://10.0.0.158:8002/api/v1', llave: 'con espacios dentro' })).statusCode).toBe(400);
+    expect((await pedir('GET', '/api/luis/estado')).json().origen).toBe('env');
   });
 });

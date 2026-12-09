@@ -2,9 +2,14 @@ import type { Analisis, CantidadTraslado, DecisionParado, LineaPedido, Modulo, P
 import type { RutaGuardada } from '@baldera/core/calculo';
 import type { AvisoLuis, DevolucionClaro, ItemRuta, MoverLuis, RespuestaSugerencias, SugerenciaLuis, TrasladoAceptado, TrasladoLuis, VencimientoLuis, VencimientosLuis } from '@baldera/core/luis';
 
+/** Enlace para Luis: una dirección por cada red de esta PC (la de la oficina primero). */
+export interface EnlaceLuis {
+  enlaces: { url: string; red: string; principal: boolean }[]; creado: string; pc: string;
+  ultimaLectura: { cuando: string; ip: string; traslados: number } | null;
+}
 /** Estado de la conexión con la web de Luis. La llave nunca llega al navegador. */
 export interface EstadoLuis {
-  configurada: boolean; conLlave?: boolean; direccion: string; conectado: boolean; nombre: string | null; permisos: string[]; error: string | null;
+  configurada: boolean; conLlave?: boolean; direccion: string; origen?: 'ajustes' | 'env' | null; conectado: boolean; nombre: string | null; permisos: string[]; error: string | null;
   ultimoEnvio: { cuando: string; filas: number; equipos: number; ok: boolean; recibidas: number | null; cambiaron: boolean | null; mensaje: string; automatico?: boolean } | null;
   /** envío automático de la Ruta a Luis (lo hace el servidor) */
   auto?: { activo: boolean; error: string | null; esperando: boolean };
@@ -203,6 +208,12 @@ export const api = {
 
   /* ---- web de Luis (pasa por nuestro servidor) ---- */
   luisEstado: () => pedir<EstadoLuis>('/api/luis/estado'),
+  /** Enlace para Luis: la dirección de esta PC que Luis pega en su web para leer la Ruta */
+  luisEnlace: () => pedir<EnlaceLuis>('/api/luis/enlace'),
+  /** Conexión con Luis desde Ajustes: la llave va al servidor y nunca vuelve */
+  luisConexion: (x: { url: string; llave?: string; quitarLlave?: boolean }) => pedir<{ ok: boolean }>('/api/luis/conexion', { method: 'PUT', body: JSON.stringify(x) }),
+  luisConexionQuitar: () => pedir<{ ok: boolean }>('/api/luis/conexion', { method: 'DELETE', body: JSON.stringify({}) }),
+  luisEnlaceNuevo: () => pedir<EnlaceLuis>('/api/luis/enlace/nuevo', { method: 'POST', body: JSON.stringify({}) }),
   luisEnviarSugerencias: (sugerencias: SugerenciaLuis[]) => pedir<RespuestaSugerencias>('/api/luis/sugerencias', { method: 'PUT', body: JSON.stringify({ sugerencias }) }),
   /** Envía a Luis todo lo aceptado (todos los módulos). Reemplaza lo que se le envió antes. */
   luisEnviarAceptados: (cob: number) => pedir<RespuestaSugerencias>('/api/luis/enviar-aceptados', { method: 'POST', body: JSON.stringify({ cob }) }),

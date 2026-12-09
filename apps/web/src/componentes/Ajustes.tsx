@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { separarColor, titulo } from '@baldera/core/colores';
 import { MODULOS } from '@baldera/core/tipos';
-import { api } from '../api.ts';
+import { api, type EstadoLuis } from '../api.ts';
 import { useEstado } from '../estado.ts';
 import { Cabecera } from './Resumen.tsx';
 import { RepartoAprendido } from './RepartoAprendido.tsx';
@@ -56,6 +56,7 @@ export function Ajustes() {
       </Seccion>
 
       <ConexionLuis />
+      <EnlaceParaLuis />
 
       {/* ---- tiendas ---- */}
       <Seccion titulo="Tiendas" sub="Inactiva = cerrada: solo dona mercancía, nunca recibe.">
@@ -196,6 +197,96 @@ function Respaldos({ aviso }: { aviso: (t: string, k?: 'success' | 'error') => v
     </Seccion>);
 }
 
+/* Enlace para Luis: la web de Jackson puede estar en cualquier PC. Luis copia este enlace y lo pega en su web; su web lee de aquí
+   la Ruta (lo mismo que «Enviar a Luis»). Depende de la PC: si la web se instala en otra, el enlace cambia. */
+function EnlaceParaLuis() {
+  const { aviso } = useEstado();
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ['luis', 'enlace'], queryFn: api.luisEnlace, refetchInterval: 60_000 });
+  const [otras, setOtras] = useState(false), [creando, setCreando] = useState(false);
+  const e = q.data, principal = e?.enlaces.find(x => x.principal) ?? e?.enlaces[0];
+  const copiar = async (url: string) => {
+    try { await navigator.clipboard.writeText(url); }
+    catch {   // por http desde otra PC el navegador no deja usar el portapapeles moderno
+      const t = document.createElement('textarea'); t.value = url; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove();
+    }
+    aviso('Enlace copiado: pégalo en la web de Luis', 'success');
+  };
+  const nuevo = async () => {
+    if (!confirm('¿Crear un enlace nuevo? El que tiene Luis deja de servir y tendrá que pegar el nuevo.')) return;
+    setCreando(true);
+    try { qc.setQueryData(['luis', 'enlace'], await api.luisEnlaceNuevo()); aviso('Enlace nuevo creado: pásaselo a Luis', 'success'); }
+    catch (err) { aviso((err as Error).message, 'error'); }
+    finally { setCreando(false); }
+  };
+  return (
+    <Seccion titulo="Enlace para Luis" sub="Luis lo copia y lo pega en su web: su web lee de aquí la Ruta de Jackson (lo mismo que «Enviar a Luis»), en la PC donde esté esta web."
+      accion={<button className="btn btn-sm btn-ghost border border-base-300" disabled={creando || !e} onClick={nuevo}><Ico n="refresh" className="w-4 h-4" />Crear enlace nuevo</button>}>
+      {!e ? <span className="loading loading-spinner loading-sm" /> : !principal ? <div className="text-sm text-warning">Esta PC no tiene ninguna red: conéctala a la red de la oficina.</div> : <div className="text-sm space-y-2">
+        <div className="flex gap-2 items-center">
+          <input className="input input-sm input-bordered font-mono text-xs flex-1 min-w-0" readOnly value={principal.url} onFocus={ev => ev.currentTarget.select()} aria-label="Enlace para Luis" />
+          <button className="btn btn-sm btn-primary" onClick={() => copiar(principal.url)}><Ico n="copy" className="w-4 h-4" />Copiar</button>
+        </div>
+        <div className="text-xs opacity-70">De esta PC ({e.pc}), red «{principal.red}». Creado el {new Date(e.creado).toLocaleString('es-DO')}.
+          {' '}{e.ultimaLectura ? <span className="text-success">Luis lo leyó {new Date(e.ultimaLectura.cuando).toLocaleString('es-DO', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })} ({e.ultimaLectura.traslados} traslados).</span> : 'Luis todavía no lo ha leído desde que se encendió la web.'}</div>
+        {e.enlaces.length > 1 && <div className="text-xs">
+          <button className="link link-hover opacity-70" onClick={() => setOtras(x => !x)}>{otras ? 'Ocultar' : 'Ver'} las otras redes de esta PC ({e.enlaces.length - 1})</button>
+          {otras && <ul className="mt-1 space-y-1">{e.enlaces.filter(x => x !== principal).map(x => (
+            <li key={x.url} className="flex gap-2 items-center"><span className="opacity-60 w-40 truncate" title={x.red}>{x.red}</span>
+              <span className="font-mono truncate flex-1 min-w-0">{x.url}</span><button className="btn btn-xs btn-ghost" onClick={() => copiar(x.url)}>Copiar</button></li>))}</ul>}
+        </div>}
+        <div className="text-xs opacity-60">Si la web se instala en otra PC o cambia la red, el enlace cambia: vuelve a pasárselo a Luis. La web de Luis tiene que poder leer enlaces (formato en <span className="font-mono">docs/enlace-para-luis.md</span>). No lo compartas fuera de la oficina: con el enlace se ve la Ruta.</div>
+      </div>}
+    </Seccion>);
+}
+
+/* Recibir y enviar desde cualquier PC: se pega la dirección de la API de Luis y la llave de Jackson (la crea Luis en
+   Configuración → Carlos y Jackson). Se guardan en el servidor de esta web; la llave no se vuelve a mostrar. */
+function FormConexionLuis({ e }: { e: EstadoLuis }) {
+  const { aviso } = useEstado();
+  const qc = useQueryClient();
+  const [abierto, setAbierto] = useState(!e.configurada);
+  const [url, setUrl] = useState(e.direccion || 'http://10.0.0.158:8002/api/v1');
+  const [llave, setLlave] = useState(''), [guardando, setGuardando] = useState(false);
+  const guardar = async (extra: { quitarLlave?: boolean } = {}) => {
+    setGuardando(true);
+    try {
+      await api.luisConexion({ url, ...(llave ? { llave } : {}), ...extra });
+      setLlave('');
+      const r = await qc.fetchQuery({ queryKey: ['luis', 'estado'], queryFn: api.luisEstado, staleTime: 0 });
+      qc.invalidateQueries({ queryKey: ['luis'] });
+      aviso(r.conectado ? `Conectado con Luis${r.nombre ? ` · ${r.nombre}` : ''}` : `Guardado, pero sin conexión: ${r.error || 'Luis no responde'}`, r.conectado ? 'success' : 'warning');
+      if (r.conectado) setAbierto(false);
+    } catch (err) { aviso((err as Error).message, 'error'); }
+    finally { setGuardando(false); }
+  };
+  const quitar = async () => {
+    if (!confirm('¿Quitar la conexión puesta aquí? Se vuelve a usar la del archivo .env (si tiene).')) return;
+    try { await api.luisConexionQuitar(); await qc.invalidateQueries({ queryKey: ['luis'] }); aviso('Conexión quitada', 'success'); }
+    catch (err) { aviso((err as Error).message, 'error'); }
+  };
+  if (!abierto) return (
+    <div className="flex gap-2 items-center pt-1">
+      <button className="btn btn-sm btn-ghost border border-base-300" onClick={() => { setUrl(e.direccion || url); setAbierto(true); }}><Ico n="key" className="w-4 h-4" />Cambiar dirección o llave</button>
+      <span className="text-xs opacity-60">{e.origen === 'ajustes' ? 'Puesta aquí, en Ajustes.' : e.origen === 'env' ? 'Viene del archivo .env.' : ''}</span>
+    </div>);
+  return (
+    <div className="rounded-box border border-base-300 p-3 space-y-2 mt-1">
+      <div className="text-xs opacity-70">Para <b>recibir y enviar</b> desde la PC donde esté esta web. Luis ve su dirección y crea la llave de Jackson en su web: <i>Configuración → Carlos y Jackson</i>. En la misma PC de Luis no hace falta llave.</div>
+      <label className="flex flex-col gap-1 max-w-xl"><span className="text-xs opacity-70">Dirección de la API de Luis</span>
+        <input className="input input-sm input-bordered font-mono text-xs" value={url} onChange={ev => setUrl(ev.target.value)} placeholder="http://10.0.0.158:8002/api/v1" spellCheck={false} /></label>
+      <label className="flex flex-col gap-1 max-w-xl"><span className="text-xs opacity-70">Llave de Jackson {e.conLlave ? '(ya hay una: déjalo vacío para no cambiarla)' : ''}</span>
+        <input className="input input-sm input-bordered font-mono text-xs" type="password" autoComplete="off" value={llave} onChange={ev => setLlave(ev.target.value)} placeholder={e.conLlave ? '•••••••• guardada' : 'Pega aquí la llave que te dio Luis'} spellCheck={false} /></label>
+      <div className="flex gap-2 flex-wrap items-center">
+        <button className="btn btn-sm btn-primary" disabled={guardando || !url.trim()} onClick={() => guardar()}>{guardando ? <span className="loading loading-spinner loading-xs" /> : <Ico n="check" className="w-4 h-4" />}Guardar y probar</button>
+        {e.conLlave && <button className="btn btn-sm btn-ghost" disabled={guardando} onClick={() => guardar({ quitarLlave: true })}>Quitar la llave</button>}
+        {e.origen === 'ajustes' && <button className="btn btn-sm btn-ghost text-error" disabled={guardando} onClick={quitar}>Quitar conexión</button>}
+        {e.configurada && <button className="btn btn-sm btn-ghost" onClick={() => setAbierto(false)}>Cancelar</button>}
+      </div>
+      <div className="text-[11px] opacity-60">La llave se guarda en el servidor de esta web y no se vuelve a mostrar. Si Luis la rechaza, no se insiste por 15 minutos (Luis la bloquearía).</div>
+    </div>);
+}
+
 /* Conexión con la web de Luis: solo muestra el estado. La dirección y la llave se ponen en app\.env; la llave nunca se muestra. */
 function ConexionLuis() {
   const { aviso } = useEstado();
@@ -225,7 +316,7 @@ function ConexionLuis() {
         <div className="flex gap-2"><span className="opacity-60 w-28">Último envío</span><span>{e.ultimoEnvio
           ? `${new Date(e.ultimoEnvio.cuando).toLocaleString('es-DO')} · ${e.ultimoEnvio.automatico ? '(sola) ' : ''}${e.ultimoEnvio.ok ? `${e.ultimoEnvio.filas} traslados, ${e.ultimoEnvio.equipos} equipos${e.ultimoEnvio.cambiaron === false ? ' (Luis ya la tenía)' : ''}` : `falló: ${e.ultimoEnvio.mensaje}`}`
           : 'todavía no'}</span></div>
-        {!e.configurada && <div className="text-xs opacity-70 pt-1">Para conectar: pon en <span className="font-mono">app\.env</span> la línea <span className="font-mono">LUIS_API_URL=http://127.0.0.1:8002/api/v1</span> si la web de Luis está en esta PC (sin llave). Desde otra PC de la oficina: <span className="font-mono">LUIS_API_URL=http://10.0.0.158:8002/api/v1</span> y la llave de Jackson en <span className="font-mono">LUIS_API_LLAVE=</span> (Luis la crea en Configuración → Carlos y Jackson; solo por la red local). Luego reinicia la web.</div>}
+        <FormConexionLuis e={e} />
       </div>}
     </Seccion>);
 }
