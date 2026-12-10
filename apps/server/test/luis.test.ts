@@ -2,7 +2,8 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { abrir, type Db } from '../src/db.ts';
-import { olvidarConexionDeAjustes, olvidarLlaveMala, registrarLuis } from '../src/luis.ts';
+import { destinoLuis, olvidarConexionDeAjustes, olvidarLlaveMala, olvidarSoloEnlace, registrarLuis } from '../src/luis.ts';
+import { networkInterfaces } from 'node:os';
 
 const LLAVE = 'llave-de-prueba-que-nunca-debe-salir-1234567890';
 const URL_LUIS = 'http://luis.test:8002/api/v1';
@@ -19,7 +20,7 @@ beforeAll(async () => {
   await app.ready();
 }, 60_000);
 afterAll(async () => { await app?.close(); await db?.cerrar(); });
-beforeEach(() => { olvidarLlaveMala(); process.env.LUIS_API_URL = URL_LUIS; process.env.LUIS_API_LLAVE = LLAVE; llamadas = []; responder = () => json(200, {}); });
+beforeEach(() => { olvidarLlaveMala(); olvidarSoloEnlace(); process.env.LUIS_API_URL = URL_LUIS; process.env.LUIS_API_LLAVE = LLAVE; llamadas = []; responder = () => json(200, {}); });
 afterEach(() => { delete process.env.LUIS_API_URL; delete process.env.LUIS_API_LLAVE; });
 
 const pedir = (method: 'GET' | 'PUT' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: unknown) => app.inject({ method, url, payload: payload as object });
@@ -44,7 +45,7 @@ describe('conexión con Luis', () => {
     responder = () => json(401, { detail: 'hace falta la llave' });
     let r = await pedir('GET', '/api/luis/traslados');
     expect(r.statusCode).toBe(502);
-    expect(r.json().error).toMatch(/no deja entrar desde otra PC sin llave/);
+    expect(r.json().error).toMatch(/no deja entrar sin llave/);
 
     process.env.LUIS_API_LLAVE = LLAVE;
     responder = () => json(401, { detail: 'di quién eres' });
@@ -354,6 +355,22 @@ describe('conexión puesta desde Ajustes: solo la dirección, sin llave', () => 
     const r = await pedir('GET', '/api/luis/traslados');
     expect(r.statusCode).toBe(502);
     expect(r.json().error).toMatch(/Enlace para Luis/);
+  });
+
+  it('después de ese 401 el estado dice «por el Enlace para Luis» y no se cuenta como envío fallido', async () => {
+    delete process.env.LUIS_API_LLAVE; olvidarSoloEnlace();
+    await pedir('PUT', '/api/luis/conexion', { url: 'http://10.0.0.158:8002/api/v1' });
+    responder = () => json(401, {});
+    const e = (await pedir('GET', '/api/luis/estado')).json();
+    expect(e).toMatchObject({ conectado: false, soloEnlace: true });
+    olvidarSoloEnlace();
+  });
+
+  it('si la dirección es esta misma PC (su IP de la red), entra por 127.0.0.1 para que Luis no pida llave', () => {
+    const propia = Object.values(networkInterfaces()).flat().find(d => d && d.family === 'IPv4' && !d.internal)?.address;
+    if (propia) expect(destinoLuis(`http://${propia}:8002/api/v1`)).toBe('http://127.0.0.1:8002/api/v1');
+    expect(destinoLuis('http://10.255.254.253:8002/api/v1')).toBe('http://10.255.254.253:8002/api/v1');
+    expect(destinoLuis('http://127.0.0.1:8002/api/v1')).toBe('http://127.0.0.1:8002/api/v1');
   });
 
   it('quitar la conexión vuelve al .env', async () => {

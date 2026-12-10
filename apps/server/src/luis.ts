@@ -26,7 +26,7 @@ export const olvidarConexionDeAjustes = () => { deAjustes = null; };
 export const origenConexion = (): 'ajustes' | 'env' | null => deAjustes ? 'ajustes' : conf().url ? 'env' : null;
 /** Dos formas de entrar (CONEXION_JACKSON.md de Luis):
  *  - En la PC de Luis (http://127.0.0.1:8002/api/v1): sin llave, con «X-Sistema: jackson».
- *  - Desde otra PC de la oficina (http://10.0.0.158:8002/api/v1, solo red local): con la llave de Jackson en cada pedido. */
+ *  - Desde otra PC de la oficina (http://10.0.0.138:8002/api/v1, solo red local): con la llave de Jackson en cada pedido. */
 export const configurada = () => !!conf().url;
 export const conLlave = () => !!conf().llave;
 /** La dirección para mostrar, sin usuario, clave ni parámetros. */
@@ -51,27 +51,48 @@ export const olvidarLlaveMala = () => { llaveMala = null; };
 const MSG_LLAVE_MALA = 'Luis no aceptó la llave de Jackson. Pídele a Luis una nueva (Configuración → Carlos y Jackson → Llave de Jackson), ponla en LUIS_API_LLAVE en app\\.env y reinicia la web.';
 const esLocal = (url: string) => { try { return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(url).hostname); } catch { return false; } };
 
+/** Si la dirección de Luis es esta misma PC (una de sus IP, p. ej. 10.0.0.138, o su nombre), se entra por 127.0.0.1:
+ *  así Luis ve a Jackson «dentro de su PC» y no le pide llave (por la IP de la red la trataría como otra computadora). */
+export function destinoLuis(url: string): string {
+  try {
+    const u = new URL(url), h = u.hostname.toLowerCase();
+    if (esLocal(url)) return url;
+    const propias = new Set<string>([hostname().toLowerCase()]);
+    for (const lista of Object.values(networkInterfaces())) for (const d of lista ?? []) propias.add(d.address.toLowerCase());
+    if (!propias.has(h)) return url;
+    u.hostname = '127.0.0.1';
+    return u.toString().replace(/\/+$/, '');
+  } catch { return url; }
+}
+
+/* Desde otra PC sin llave, la API de Luis responde 401. Lo de Jackson igual le llega por el «Enlace para Luis» (su web lo lee),
+   así que eso no es un error del envío: se deja de intentar por la API un rato (10 min) y se dice que va por el enlace. */
+let soloEnlaceHasta = 0;
+export const soloPorEnlace = () => Date.now() < soloEnlaceHasta;
+export const olvidarSoloEnlace = () => { soloEnlaceHasta = 0; };
+
 /** Llama a la API de Luis. Devuelve los datos o lanza ErrorLuis con un mensaje para mostrar (nunca con la llave). */
 export async function llamarLuis<T>(metodo: string, ruta: string, cuerpo?: unknown, o: OpcionesLuis = {}): Promise<T> {
   const { url, llave } = conf();
   if (!url) throw new ErrorLuis(503, 'La conexión con Luis no está configurada: falta LUIS_API_URL en app\\.env.');
+  const destino = destinoLuis(url);
   if (llave && llaveMala && llaveMala.huella === huella(llave) && Date.now() < llaveMala.hasta)
     throw new ErrorLuis(502, `${MSG_LLAVE_MALA} (Para no bloquearla, esta misma llave no se vuelve a probar hasta las ${new Date(llaveMala.hasta).toLocaleTimeString('es-DO', { hour: 'numeric', minute: '2-digit' })}.)`);
   let r: Response;
   try {
-    r = await (o.fetch ?? fetch)(url + ruta, {
+    r = await (o.fetch ?? fetch)(destino + ruta, {
       method: metodo, redirect: 'error', signal: AbortSignal.timeout(o.ms ?? 10_000),
       // con llave va solo la llave (desde otra PC); sin llave, «X-Sistema: jackson» (solo sirve dentro de la PC de Luis)
       headers: { ...(llave ? { Authorization: `Bearer ${llave}` } : { 'X-Sistema': 'jackson' }), Accept: 'application/json', ...(cuerpo !== undefined ? { 'Content-Type': 'application/json' } : {}) },
       body: cuerpo !== undefined ? JSON.stringify(cuerpo) : undefined,
     });
   } catch (e) {
-    const pista = esLocal(url) ? '' : ' Revisa que la PC de Luis esté encendida, con su web abierta, y que esta PC esté en la red de la oficina (cable o Wi-Fi; por Tailscale o internet no entra).';
+    const pista = esLocal(destino) ? '' : ' Revisa que la PC de Luis esté encendida, con su web abierta, y que esta PC esté en la red de la oficina (cable o Wi-Fi; por Tailscale o internet no entra).';
     throw new ErrorLuis(503, ((e as Error)?.name === 'TimeoutError' ? 'Sin conexión con Luis: no respondió en 10 segundos.' : 'Sin conexión con Luis.') + pista);
   }
   let datos: unknown = null;
   try { datos = await r.json(); } catch { /* sin cuerpo o no es JSON */ }
-  if (r.ok) return datos as T;
+  if (r.ok) { if (!llave) soloEnlaceHasta = 0; return datos as T; }
   const d = datos as { detail?: unknown; errores?: unknown } | null;
   const detalle = typeof d?.detail === 'string' ? d.detail.slice(0, 500) : '';
   const errores = Array.isArray(d?.errores) ? (d.errores as { campo?: unknown; motivo?: unknown }[]).slice(0, 20).map(x => ({ campo: String(x?.campo ?? ''), motivo: String(x?.motivo ?? '') })) : undefined;
@@ -79,9 +100,9 @@ export async function llamarLuis<T>(metodo: string, ruta: string, cuerpo?: unkno
     // 401 de Luis no se pasa como 401: el navegador lo tomaría como que se cerró la sesión del Asistente
     case 401:
       if (llave) { llaveMala = { huella: huella(llave), hasta: Date.now() + PAUSA_LLAVE_MS }; throw new ErrorLuis(502, MSG_LLAVE_MALA); }
-      throw new ErrorLuis(502, esLocal(url)
-        ? 'Luis no reconoció a la web de Jackson (falta X-Sistema o su web ahora pide llave).'
-        : 'La API de Luis no deja entrar desde otra PC sin llave. Lo de Jackson igual le llega a Luis por el «Enlace para Luis» (Ajustes), que su web lee sola; para recibir de Luis desde esta PC, Luis tiene que permitir la entrada de Jackson sin llave.');
+      if (esLocal(destino)) throw new ErrorLuis(502, 'Luis no reconoció a la web de Jackson (falta X-Sistema o su web ahora pide llave).');
+      soloEnlaceHasta = Date.now() + 10 * 60_000;
+      throw new ErrorLuis(502, 'Desde esta PC la API de Luis no deja entrar sin llave, así que aquí no se ven sus traslados ni avisos. Lo de Jackson igual le llega a Luis por el «Enlace para Luis» (Ajustes), que su web lee sola.');
     // p. ej. «solo puede entrar por la red local» (llegó por Tailscale o internet)
     case 403: throw new ErrorLuis(403, detalle ? `Luis: ${detalle}` : 'Jackson no puede hacer eso en la web de Luis.');
     case 422: throw new ErrorLuis(422, detalle || 'Luis dice que los datos no son válidos.', errores);
@@ -133,12 +154,12 @@ export function registrarLuis(app: FastifyInstance, db: Db, o: OpcionesLuis = {}
     const b = (req.body ?? {}) as { url?: unknown };
     const url = typeof b.url === 'string' ? limpiarUrl(b.url) : '';
     let u: URL;
-    try { u = new URL(url); } catch { throw malo('La dirección no es válida. Debe ser como http://10.0.0.158:8002/api/v1'); }
+    try { u = new URL(url); } catch { throw malo('La dirección no es válida. Debe ser como http://10.0.0.138:8002/api/v1'); }
     if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.search || u.hash || url.length > 300)
-      throw malo('La dirección no es válida. Debe ser como http://10.0.0.158:8002/api/v1 (sin usuario, clave ni «?»).');
+      throw malo('La dirección no es válida. Debe ser como http://10.0.0.138:8002/api/v1 (sin usuario, clave ni «?»).');
     await db.q(`insert into conexion_luis (id, url, llave) values (1, $1, '') on conflict (id) do update set url = excluded.url, llave = '', actualizado = now()`, [url]);
     deAjustes = { url, llave: '' };
-    olvidarLlaveMala();
+    olvidarLlaveMala(); olvidarSoloEnlace();
     auto.huellaFallo = null; auto.error = null;
     await registrar(db, 'luis_conexion', '', { direccion: direccion() }, quien(req));
     programar(3_000);   // con la conexión nueva, manda la Ruta si cambió
@@ -149,7 +170,7 @@ export function registrarLuis(app: FastifyInstance, db: Db, o: OpcionesLuis = {}
     await cargada;
     await db.q('delete from conexion_luis where id = 1');
     deAjustes = null;
-    olvidarLlaveMala();
+    olvidarLlaveMala(); olvidarSoloEnlace();
     await registrar(db, 'luis_conexion_quitada', '', {}, quien(req));
     return { ok: true };
   }));
@@ -160,9 +181,9 @@ export function registrarLuis(app: FastifyInstance, db: Db, o: OpcionesLuis = {}
     if (!base.configurada) return { ...base, conectado: false, nombre: null, permisos: [], error: null };
     try {
       const s = await luis<{ nombre?: string; permisos?: string[] }>('GET', '/salud');
-      return { ...base, conectado: true, nombre: s?.nombre ?? null, permisos: Array.isArray(s?.permisos) ? s.permisos : [], error: null };
+      return { ...base, conectado: true, soloEnlace: false, enlaceLeido: ultimaLectura, nombre: s?.nombre ?? null, permisos: Array.isArray(s?.permisos) ? s.permisos : [], error: null };
     } catch (e) {
-      return { ...base, conectado: false, nombre: null, permisos: [], error: e instanceof ErrorLuis ? e.message : 'Sin conexión con Luis.' };
+      return { ...base, conectado: false, soloEnlace: soloPorEnlace(), enlaceLeido: ultimaLectura, nombre: null, permisos: [], error: e instanceof ErrorLuis ? e.message : 'Sin conexión con Luis.' };
     }
   });
 
@@ -207,8 +228,9 @@ export function registrarLuis(app: FastifyInstance, db: Db, o: OpcionesLuis = {}
       auto.huellaOk = huella; auto.huellaFallo = null; auto.error = null;
       return r;
     } catch (e) {
-      await db.q('insert into luis_envios (filas, equipos, ok, mensaje, usuario, huella, automatico) values ($1,$2,false,$3,$4,$5,$6)',
-        [filas.length, equipos, (e as Error).message.slice(0, 500), usuario, huella, automatico]);
+      if (!(automatico && soloPorEnlace()))   // sin llave desde otra PC: va por el enlace, no es un envío fallido
+        await db.q('insert into luis_envios (filas, equipos, ok, mensaje, usuario, huella, automatico) values ($1,$2,false,$3,$4,$5,$6)',
+          [filas.length, equipos, (e as Error).message.slice(0, 500), usuario, huella, automatico]);
       throw e;
     }
   }
@@ -265,6 +287,7 @@ export function registrarLuis(app: FastifyInstance, db: Db, o: OpcionesLuis = {}
     await cargada;
     if (!autoActivo()) return;
     if (auto.corriendo) { auto.otraVez = true; return; }
+    if (soloPorEnlace()) { auto.error = null; return; }   // Luis la lee por el enlace
     auto.corriendo = true;
     try {
       if (!auto.listo) {   // al arrancar: la última cobertura y lo último que Luis recibió
@@ -278,9 +301,9 @@ export function registrarLuis(app: FastifyInstance, db: Db, o: OpcionesLuis = {}
       if (h === auto.huellaFallo && Date.now() - auto.falloCuando < REVISION_MS - 1000) return;   // ya falló con esto: espera la revisión
       if (!filas.length && !(await db.q<{ filas: number }>('select filas from luis_envios where ok order by id desc limit 1'))[0]?.filas) { auto.huellaOk = h; return; }
       try { await enviar(filas, 'automático', true); }
-      catch (e) { auto.huellaFallo = h; auto.falloCuando = Date.now(); auto.error = e instanceof ErrorLuis ? e.message : 'No se pudo enviar a Luis.'; }
+      catch (e) { auto.huellaFallo = h; auto.falloCuando = Date.now(); auto.error = soloPorEnlace() ? null : e instanceof ErrorLuis ? e.message : 'No se pudo enviar a Luis.'; }
     } catch (e) {
-      auto.error = e instanceof ErrorLuis ? e.message : 'No se pudo preparar el envío a Luis.';
+      auto.error = soloPorEnlace() ? null : e instanceof ErrorLuis ? e.message : 'No se pudo preparar el envío a Luis.';
     } finally {
       auto.corriendo = false;
       if (auto.otraVez) { auto.otraVez = false; programar(2_000); }

@@ -13,6 +13,9 @@ export interface EstadoLuis {
   ultimoEnvio: { cuando: string; filas: number; equipos: number; ok: boolean; recibidas: number | null; cambiaron: boolean | null; mensaje: string; automatico?: boolean } | null;
   /** envío automático de la Ruta a Luis (lo hace el servidor) */
   auto?: { activo: boolean; error: string | null; esperando: boolean };
+  /** desde otra PC sin llave: lo de Jackson le llega a Luis solo por el Enlace para Luis (su web lo lee) */
+  soloEnlace?: boolean;
+  enlaceLeido?: { cuando: string; ip: string; traslados: number } | null;
 }
 
 async function pedir<T>(url: string, init: RequestInit = {}): Promise<T> {

@@ -245,7 +245,7 @@ function FormConexionLuis({ e }: { e: EstadoLuis }) {
   const { aviso } = useEstado();
   const qc = useQueryClient();
   const [abierto, setAbierto] = useState(!e.configurada);
-  const [url, setUrl] = useState(e.direccion || 'http://10.0.0.158:8002/api/v1');
+  const [url, setUrl] = useState(e.direccion || 'http://10.0.0.138:8002/api/v1');
   const [guardando, setGuardando] = useState(false);
   const guardar = async () => {
     setGuardando(true);
@@ -272,7 +272,7 @@ function FormConexionLuis({ e }: { e: EstadoLuis }) {
     <div className="rounded-box border border-base-300 p-3 space-y-2 mt-1">
       <div className="text-xs opacity-70">Para <b>recibir</b> de Luis desde la PC donde esté esta web: solo la dirección de su API (Luis la ve en su web: <i>Configuración → Carlos y Jackson</i>). Para que a Luis le llegue lo de Jackson, pásale el <b>Enlace para Luis</b> de abajo.</div>
       <label className="flex flex-col gap-1 max-w-xl"><span className="text-xs opacity-70">Dirección de la API de Luis</span>
-        <input className="input input-sm input-bordered font-mono text-xs" value={url} onChange={ev => setUrl(ev.target.value)} placeholder="http://10.0.0.158:8002/api/v1" spellCheck={false} /></label>
+        <input className="input input-sm input-bordered font-mono text-xs" value={url} onChange={ev => setUrl(ev.target.value)} placeholder="http://10.0.0.138:8002/api/v1" spellCheck={false} /></label>
       <div className="flex gap-2 flex-wrap items-center">
         <button className="btn btn-sm btn-primary" disabled={guardando || !url.trim()} onClick={() => guardar()}>{guardando ? <span className="loading loading-spinner loading-xs" /> : <Ico n="check" className="w-4 h-4" />}Guardar y probar</button>
         {e.origen === 'ajustes' && <button className="btn btn-sm btn-ghost text-error" disabled={guardando} onClick={quitar}>Quitar conexión</button>}
@@ -297,16 +297,20 @@ function ConexionLuis() {
       accion={<button className="btn btn-sm" disabled={probando || !e?.configurada} onClick={probar}>{probando ? <span className="loading loading-spinner loading-xs" /> : <Ico n="refresh" className="w-4 h-4" />}Probar conexión</button>}>
       {!e ? <span className="loading loading-spinner loading-sm" /> : <div className="text-sm space-y-2">
         <div className="flex gap-2 items-center"><span className="opacity-60 w-28">Estado</span>
-          {!e.configurada ? <span className="badge badge-ghost">sin configurar</span> : e.conectado ? <span className="badge badge-success">conectado{e.nombre ? ` · ${e.nombre}` : ''}</span> : <span className="badge badge-warning">sin conexión</span>}
-          {e.error && <span className="text-error text-xs">{e.error}</span>}</div>
+          {!e.configurada ? <span className="badge badge-ghost">sin configurar</span> : e.conectado ? <span className="badge badge-success">conectado{e.nombre ? ` · ${e.nombre}` : ''}</span>
+            : e.soloEnlace ? <span className="badge badge-info">por el Enlace para Luis</span> : <span className="badge badge-warning">sin conexión</span>}
+          {e.error && <span className={`text-xs ${e.soloEnlace ? 'opacity-70' : 'text-error'}`}>{e.error}</span>}</div>
         <div className="flex gap-2"><span className="opacity-60 w-28">Dirección</span><span className="font-mono text-xs">{e.direccion || '—'}</span></div>
         {e.conectado && <div className="flex gap-2"><span className="opacity-60 w-28">Permisos</span><span className="text-xs">{e.permisos.join(' · ') || '—'}</span></div>}
-        {e.configurada && <div className="flex gap-2"><span className="opacity-60 w-28">Envío automático</span><span>{e.auto?.activo
+        {e.soloEnlace ? <div className="flex gap-2"><span className="opacity-60 w-28">Cómo le llega</span><span>por el <b>Enlace para Luis</b> (abajo): su web lo lee cada 2 minutos. {e.enlaceLeido
+          ? <span className="text-success">Luis lo leyó {new Date(e.enlaceLeido.cuando).toLocaleString('es-DO', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })} ({e.enlaceLeido.traslados} traslados).</span>
+          : <span className="text-warning">Luis todavía no lo ha leído desde que se encendió esta web: pásale el enlace.</span>}</span></div>
+        : e.configurada && <div className="flex gap-2"><span className="opacity-60 w-28">Envío automático</span><span>{e.auto?.activo
           ? <>sí: la Ruta se le manda sola a Luis cada vez que cambia{e.auto.error ? <span className="text-error text-xs"> · último intento falló: {e.auto.error}</span> : null}</>
           : 'apagado (LUIS_AUTO=no): se envía con el botón'}</span></div>}
-        <div className="flex gap-2"><span className="opacity-60 w-28">Último envío</span><span>{e.ultimoEnvio
+        {!e.soloEnlace && <div className="flex gap-2"><span className="opacity-60 w-28">Último envío</span><span>{e.ultimoEnvio
           ? `${new Date(e.ultimoEnvio.cuando).toLocaleString('es-DO')} · ${e.ultimoEnvio.automatico ? '(sola) ' : ''}${e.ultimoEnvio.ok ? `${e.ultimoEnvio.filas} traslados, ${e.ultimoEnvio.equipos} equipos${e.ultimoEnvio.cambiaron === false ? ' (Luis ya la tenía)' : ''}` : `falló: ${e.ultimoEnvio.mensaje}`}`
-          : 'todavía no'}</span></div>
+          : 'todavía no'}</span></div>}
         <FormConexionLuis e={e} />
       </div>}
     </Seccion>);

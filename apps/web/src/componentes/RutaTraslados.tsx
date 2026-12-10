@@ -48,7 +48,9 @@ interface PasoHoja { n: number; tienda: number; llega: number; min: number; km: 
 /** Botón «Enviar a Luis» de la ruta (solo si la web de Luis está configurada). */
 export interface EnvioLuisRuta { enviar: () => void; enviando: boolean; conectado: boolean; error: string | null; total: number; ultimo: { ok: boolean; cuando: string; filas: number; mensaje?: string | null; automatico?: boolean } | null;
   /** el servidor la manda sola cuando cambia */
-  auto?: { activo: boolean; error: string | null; esperando: boolean } }
+  auto?: { activo: boolean; error: string | null; esperando: boolean };
+  /** desde otra PC sin llave: le llega a Luis por el Enlace para Luis */
+  soloEnlace?: boolean; enlaceLeido?: { cuando: string; traslados: number } | null }
 
 /** La Ruta junta los tres módulos (Claro, Equipos propios y Accesorios). hecho: traslados que Luis ya marcó hechos (no van). */
 export function RutaTraslados({ hecho, luis }: { hecho?: (m: Traslado) => boolean; luis?: EnvioLuisRuta }) {
@@ -183,12 +185,6 @@ export function RutaTraslados({ hecho, luis }: { hecho?: (m: Traslado) => boolea
             {opcionesSalida.map(({ t, i }) => <option key={i} value={i}>{t.corto}</option>)}
           </select>
         </label>
-        <label className="flex flex-col gap-1 text-xs font-semibold opacity-80">Hora de salida
-          <input type="time" className="input input-sm w-32" value={aj.salida} onChange={e => setAj({ ...aj, salida: e.target.value || '09:00' })} />
-        </label>
-        <label className="flex flex-col gap-1 text-xs font-semibold opacity-80">Minutos en cada tienda
-          <input type="number" min={0} max={240} className="input input-sm w-24" value={aj.espera} onFocus={e => e.target.select()} onChange={e => setAj({ ...aj, espera: Math.max(0, Math.min(240, Number(e.target.value) || 0)) })} />
-        </label>
         <label className="flex flex-col gap-1 text-xs font-semibold opacity-80" title="Pasar por una tienda aunque no se mueva nada">Parada extra
           <select className="select select-sm w-48" value="" onChange={e => { if (e.target.value !== '') setExtras({ ...extras, [zona]: [...extrasZona, Number(e.target.value)] }); }}>
             <option value="">+ Agregar tienda…</option>
@@ -297,6 +293,16 @@ const horaCorta = (iso: string) => new Date(iso).toLocaleString('es-DO', { day: 
 /** Arriba de la Ruta: si se le manda sola a Luis y cuándo fue la última vez. */
 function EstadoEnvioLuis({ luis }: { luis: EnvioLuisRuta }) {
   const a = luis.auto, u = luis.ultimo;
+  if (luis.soloEnlace) {
+    const l = luis.enlaceLeido;
+    return (
+      <div className={`flex items-center gap-2 text-xs rounded-box border px-3 py-2 ${l ? 'border-success/40 bg-success/10' : 'border-warning/50 bg-warning/10'}`}>
+        <Ico n={l ? 'check' : 'link'} className={`w-4 h-4 ${l ? 'text-success' : 'text-warning'}`} />
+        <span><b>Le llega a Luis por el Enlace para Luis</b> (su web lo lee cada 2 minutos). {l
+          ? `Luis lo leyó ${horaCorta(l.cuando)} · ${l.traslados} traslados.`
+          : 'Luis todavía no lo ha leído: pásale el enlace (Ajustes › Enlace para Luis).'}</span>
+      </div>);
+  }
   if (!a?.activo) return null;
   const mal = !luis.conectado || !!a.error;
   return (
@@ -316,8 +322,8 @@ function BotonLuis({ luis }: { luis: EnvioLuisRuta }) {
       <button className="btn btn-sm btn-success" disabled={luis.enviando || !luis.conectado} onClick={luis.enviar}
         title={luis.conectado ? 'Manda a la web de Luis lo mismo que ves en la Ruta, de todos los módulos: lo que compras (del almacén a cada tienda), lo que aceptaste en «Mover» y los equipos que devuelves a Claro. Reemplaza lo que le enviaste antes.' : `Sin conexión con la web de Luis${luis.error ? ': ' + luis.error : ''}`}>
         {luis.enviando ? <span className="loading loading-spinner loading-xs" /> : <Ico n="upload" className="w-4 h-4" />}{luis.auto?.activo ? 'Enviar ahora' : 'Enviar a Luis'}</button>
-      <span className={`text-[11px] mt-0.5 ${!luis.conectado || (luis.ultimo && !luis.ultimo.ok) ? 'text-error' : 'opacity-60'}`} title={luis.ultimo?.mensaje || undefined}>
-        {!luis.conectado ? 'Sin conexión con Luis'
+      <span className={`text-[11px] mt-0.5 ${luis.soloEnlace ? 'opacity-60' : !luis.conectado || (luis.ultimo && !luis.ultimo.ok) ? 'text-error' : 'opacity-60'}`} title={luis.ultimo?.mensaje || undefined}>
+        {luis.soloEnlace ? 'Va por el Enlace para Luis' : !luis.conectado ? 'Sin conexión con Luis'
           : !luis.ultimo ? (luis.auto?.activo ? 'Se envía sola · aún no enviada' : 'Todo lo aceptado · aún no enviado')
           : luis.ultimo.ok ? `${luis.ultimo.automatico ? 'Enviada sola' : 'Enviado'} ${horaCorta(luis.ultimo.cuando)} · ${luis.ultimo.filas} traslados` : 'El último envío falló'}</span>
     </div>);

@@ -197,7 +197,7 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
       </div>}
 
       {pestana === 'ruta' ? <RutaTraslados hecho={esHecho}
-          luis={conLuis ? { enviar: enviarALuis, enviando, conectado: !!qLuis.data?.conectado, error: qLuis.data?.error ?? null, ultimo: ultimo ?? null, total: nRuta, auto: qLuis.data?.auto } : undefined} />
+          luis={conLuis ? { enviar: enviarALuis, enviando, conectado: !!qLuis.data?.conectado, error: qLuis.data?.error ?? null, ultimo: ultimo ?? null, total: nRuta, auto: qLuis.data?.auto, soloEnlace: !!qLuis.data?.soloEnlace, enlaceLeido: qLuis.data?.enlaceLeido ?? null } : undefined} />
         : filtro === 'sd' ? <SinDestino lista={sinDestino} />
         : filtro === 'elegido' && !nPorTipo.get('elegido') ? <div className="rounded-box border border-base-300 p-10 text-center opacity-70">Todavía no elegiste ninguno. En «Sin destino», pulsa «→ tienda» o «→ Almacén» en un parado.</div>
         : !gruposVista.length ? <div className="rounded-box border border-base-300 p-10 text-center opacity-70">No hay traslados con estos filtros.</div>
