@@ -19,6 +19,10 @@ const nombreDeMov = (x: Mov) => x.dev ? `${x.nombre} · IMEI ${x.dev.imei}` : x.
 const ETIQ_MODULO: Record<Modulo, string> = { claro: 'Claro', ep: 'Propios', acc: 'Accesorios' };
 export type Ajustes = { salida: string; espera: number; volver: boolean };
 const ORDEN_ZONAS: ZonaRuta[] = ['Norte', 'Metro', 'Entre'];
+/** Ver la ruta de un solo apartado (módulo) o de todos juntos. */
+type Apartado = 'todos' | Modulo;
+const APARTADOS: { k: Apartado; t: string }[] = [{ k: 'todos', t: 'Todos' }, { k: 'claro', t: 'Claro' }, { k: 'ep', t: 'Equipos propios' }, { k: 'acc', t: 'Accesorios' }];
+const NOMBRE_APARTADO: Record<Apartado, string> = { todos: 'Claro, Equipos propios y Accesorios', claro: 'Claro', ep: 'Equipos propios', acc: 'Accesorios' };
 
 function leerAjustes(): Ajustes {
   const base: Ajustes = { salida: '09:00', espera: 10, volver: true };
@@ -65,13 +69,20 @@ export function RutaTraslados({ hecho, luis }: { hecho?: (m: Traslado) => boolea
   const [inicios, setInicios] = useState<Partial<Record<ZonaRuta, number | null>>>({});
   const [extras, setExtras] = useState<Partial<Record<ZonaRuta, number[]>>>({});
   const [bajando, setBajando] = useState(false);
+  const [apartadoSel, setApartado] = useState<Apartado>(() => (localStorage.getItem('ruta-apartado') as Apartado | null) ?? 'todos');
+  useEffect(() => { localStorage.setItem('ruta-apartado', apartadoSel); }, [apartadoSel]);
 
   // todo lo de los tres módulos: lo aceptado, lo que compras y lo que devuelves a Claro (lo mismo que va a Luis)
   const qRuta = useQuery({ queryKey: ['ruta', ctx.cob], queryFn: () => api.ruta(ctx.cob) });
   const todos = useMemo(() => movsDeRuta(ctx, qRuta.data ?? []).filter(x => x.pedido || x.dev || !hecho?.(x.m)), [ctx, qRuta.data, hecho]);
 
+  // por apartado: cuántos hay de cada uno (en todas las zonas); uno sin nada no se puede elegir
+  const cuantosApartado = (a: Apartado) => a === 'todos' ? todos.length : todos.filter(x => x.modulo === a).length;
+  const apartado: Apartado = cuantosApartado(apartadoSel) > 0 ? apartadoSel : 'todos';
+  const vistos = apartado === 'todos' ? todos : todos.filter(x => x.modulo === apartado);
+
   const porZona = new Map<ZonaRuta, Mov[]>();
-  for (const x of todos) { const z = zonaDeEncargo(T, x.m); porZona.set(z, [...(porZona.get(z) ?? []), x]); }
+  for (const x of vistos) { const z = zonaDeEncargo(T, x.m); porZona.set(z, [...(porZona.get(z) ?? []), x]); }
   const zonas = ORDEN_ZONAS.filter(z => porZona.has(z) || (extras[z]?.length ?? 0) > 0);
   const zona = zonas.includes(zonaSel) ? zonaSel : zonas[0] ?? 'Norte';
   const deZona = porZona.get(zona) ?? [];
@@ -144,13 +155,13 @@ export function RutaTraslados({ hecho, luis }: { hecho?: (m: Traslado) => boolea
     if (plan.vuelta && inicio != null && pasos[pasos.length - 1]?.tienda !== inicio) f.push(['Fin', T[inicio].erp, reloj(fin), Math.round(plan.vuelta.min), +plan.vuelta.km.toFixed(1), 'Llega', '', '', '', '']);
     return f;
   };
-  const tituloHoja = `${NOMBRE_ZONA[zona]} · Claro, Equipos propios y Accesorios · ${new Date().toLocaleDateString('es-DO')} · ${pasos.length} paradas · ${fmtMin(plan.min)} manejando (${fmtKm(plan.km)})`;
+  const tituloHoja = `${NOMBRE_ZONA[zona]} · ${NOMBRE_APARTADO[apartado]} · ${new Date().toLocaleDateString('es-DO')} · ${pasos.length} paradas · ${fmtMin(plan.min)} manejando (${fmtKm(plan.km)})`;
   const bajarExcel = async () => {
     setBajando(true);
     try {
       const blob = await api.rutaExcel(modulo, tituloHoja, encabezado, filasHoja());
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
-      a.download = `Ruta_${NOMBRE_ZONA[zona].replace(/\s+/g, '_')}_${new Date().toISOString().slice(0, 10)}.xlsx`; a.click();
+      a.download = `Ruta_${NOMBRE_ZONA[zona].replace(/\s+/g, '_')}${apartado === 'todos' ? '' : '_' + NOMBRE_APARTADO[apartado].replace(/\s+/g, '_')}_${new Date().toISOString().slice(0, 10)}.xlsx`; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     } finally { setBajando(false); }
   };
@@ -164,6 +175,20 @@ export function RutaTraslados({ hecho, luis }: { hecho?: (m: Traslado) => boolea
 
   return (
     <div className="space-y-4">
+      <div className="flex gap-3 flex-wrap items-center">
+        <span className="text-xs font-semibold opacity-80">Apartado</span>
+        <div className="join" role="group" aria-label="Ver la ruta de un apartado">
+          {APARTADOS.map(({ k, t }) => {
+            const n = cuantosApartado(k);
+            return (
+              <button key={k} className={`btn btn-sm join-item ${k === apartado ? 'btn-primary' : ''}`} disabled={!n} aria-pressed={k === apartado}
+                title={n ? undefined : `No hay nada de ${t} en la ruta`} onClick={() => setApartado(k)}>
+                {t}<span className="opacity-70 font-normal">{n}</span></button>);
+          })}
+        </div>
+        {apartado !== 'todos' && <span className="text-xs opacity-60">Solo se ve {NOMBRE_APARTADO[apartado]}. A Luis le llega siempre todo junto.</span>}
+      </div>
+
       {zonas.length > 1 && (
         <div className="flex gap-2 flex-wrap items-center">
           {zonas.map(z => {
@@ -214,7 +239,6 @@ export function RutaTraslados({ hecho, luis }: { hecho?: (m: Traslado) => boolea
       </section>
 
       {luis && <EstadoEnvioLuis luis={luis} />}
-      <p className="text-xs opacity-60 -mt-1">Junta <b>los tres módulos</b> (Claro, Equipos propios y Accesorios): lo que compras (sale del almacén según el reparto), lo que aceptaste en «Mover» y los equipos por vencer que devuelves a Claro. Es lo mismo que le llega a Luis. Toca una parada para verla en el mapa.</p>
 
       <div className="grid lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] gap-5">
         {/* ===== hoja de ruta ===== */}
@@ -282,8 +306,6 @@ export function RutaTraslados({ hecho, luis }: { hecho?: (m: Traslado) => boolea
           </div>
         </div>
       </div>
-
-      <p className="text-xs opacity-60"><b>Cómo se calcula:</b> con las distancias por carretera entre tus tiendas (sin tráfico) busca el orden con menos tiempo manejando. La única regla es recoger antes de dejar; si en una tienda dejas y recoges, va en la misma parada.</p>
     </div>
   );
 }

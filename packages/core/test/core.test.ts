@@ -395,3 +395,23 @@ describe('devolver a Claro', () => {
     expect(tiendas[oficinaMasCercana(ctx, 1)].erp).toBe('OFICINA CLARO SANTO DOMINGO');
   });
 });
+
+describe('ruta por zonas', () => {
+  it('lo que va de Santo Domingo a Santiago (y al revés) va en «Entre zonas»; lo de una misma zona, en su ruta', async () => {
+    const { zonaDeEncargo } = await import('../src/ruta.ts');
+    const base = { alias: [], activa: true, especial: false, lat: null, lng: null };
+    const T = [
+      { ...base, id: 1, erp: 'BCN GURABO', corto: 'Gurabo', zona: 'Norte' as const, ciudad: 'Santiago' },
+      { ...base, id: 2, erp: 'BCN SAN LUIS', corto: 'San Luis', zona: 'Norte' as const, ciudad: 'Santiago' },
+      { ...base, id: 3, erp: 'BCM JUMBO MELLA', corto: 'Jumbo Mella', zona: 'Metro' as const, ciudad: 'Santo Domingo' },
+      { ...base, id: 4, erp: 'BCM SAMBIL', corto: 'Sambil', zona: 'Metro' as const, ciudad: 'Santo Domingo' },
+      { ...base, id: 5, erp: 'ALMACEN PRINCIPAL', corto: 'Almacén', zona: 'Almacén' as const, ciudad: 'Santiago' },
+    ] as unknown as Tienda[];
+    expect(zonaDeEncargo(T, { de: 2, a: 0 })).toBe('Entre');   // Santo Domingo → Santiago
+    expect(zonaDeEncargo(T, { de: 0, a: 2 })).toBe('Entre');   // Santiago → Santo Domingo
+    expect(zonaDeEncargo(T, { de: 4, a: 3 })).toBe('Entre');   // almacén → Santo Domingo
+    expect(zonaDeEncargo(T, { de: 0, a: 1 })).toBe('Norte');
+    expect(zonaDeEncargo(T, { de: 4, a: 1 })).toBe('Norte');   // almacén → Santiago
+    expect(zonaDeEncargo(T, { de: 2, a: 3 })).toBe('Metro');
+  });
+});

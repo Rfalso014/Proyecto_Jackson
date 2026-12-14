@@ -34,6 +34,64 @@ namespace Asistente
         static string UrlNode { get { return "https://nodejs.org/dist/v" + Ajustes.VersionNode + "/node-v" + Ajustes.VersionNode + "-win-x64.zip"; } }
         public static readonly List<string> Avisos = new List<string>();
 
+        public const string CarpetaPorDefecto = @"C:\Baldera\AsistenteCompras";
+
+        /// <summary>La carpeta donde se instala de verdad. Si se eligió una carpeta personal (Imágenes, Documentos, Escritorio
+        /// o cualquier cosa dentro de OneDrive), Windows suele bloquear la escritura ahí («acceso controlado a carpetas») y OneDrive
+        /// copiaría la base de datos: se usa la carpeta de siempre. Si se eligió una carpeta con otras cosas, va en una subcarpeta propia.</summary>
+        static string CarpetaDeInstalacion(string pedida, Action<string> log)
+        {
+            string r;
+            try { r = string.IsNullOrWhiteSpace(pedida) ? CarpetaPorDefecto : Path.GetFullPath(pedida.Trim()); }
+            catch (Exception) { r = CarpetaPorDefecto; }
+            r = r.TrimEnd('\\');
+            if (r.Length < 3) r = CarpetaPorDefecto;   // «C:» o «C:\» sola
+            if (EsCarpetaPersonal(r))
+            {
+                log("La carpeta " + r + " es personal (OneDrive, Imágenes, Documentos o Escritorio): Windows no deja escribir ahí y OneDrive copiaría la base. Se instala en " + CarpetaPorDefecto + ".");
+                r = CarpetaPorDefecto;
+            }
+            else if (!File.Exists(Path.Combine(r, "version.json")) && Directory.Exists(r) && Directory.EnumerateFileSystemEntries(r).Any()
+                && !string.Equals(Path.GetFileName(r), "AsistenteCompras", StringComparison.OrdinalIgnoreCase))
+            {
+                r = Path.Combine(r, "AsistenteCompras");
+                log("Esa carpeta ya tiene otras cosas: se instala en " + r + ".");
+            }
+            if (PuedeEscribir(r)) return r;
+            if (!string.Equals(r, CarpetaPorDefecto, StringComparison.OrdinalIgnoreCase) && PuedeEscribir(CarpetaPorDefecto))
+            {
+                log("Windows no deja escribir en " + r + ": se instala en " + CarpetaPorDefecto + ".");
+                return CarpetaPorDefecto;
+            }
+            throw new IOException("Windows no deja escribir en " + r + ". Elige otra carpeta con «Cambiar…» (por ejemplo C:\\Baldera\\AsistenteCompras).");
+        }
+
+        static bool EsCarpetaPersonal(string r)
+        {
+            var personales = new List<string>();
+            foreach (var f in new[] { Environment.SpecialFolder.MyPictures, Environment.SpecialFolder.MyDocuments, Environment.SpecialFolder.DesktopDirectory,
+                Environment.SpecialFolder.MyMusic, Environment.SpecialFolder.MyVideos, Environment.SpecialFolder.Favorites })
+                try { personales.Add(Environment.GetFolderPath(f)); } catch (Exception) { }
+            foreach (var v in new[] { "OneDrive", "OneDriveCommercial", "OneDriveConsumer" }) personales.Add(Environment.GetEnvironmentVariable(v));
+            try { personales.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")); } catch (Exception) { }
+            if (r.IndexOf("\\OneDrive", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return personales.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p.TrimEnd('\\'))
+                .Any(p => string.Equals(r, p, StringComparison.OrdinalIgnoreCase) || r.StartsWith(p + "\\", StringComparison.OrdinalIgnoreCase));
+        }
+
+        static bool PuedeEscribir(string r)
+        {
+            try
+            {
+                Directory.CreateDirectory(r);
+                var f = Path.Combine(r, ".prueba-escritura");
+                File.WriteAllText(f, "ok");
+                File.Delete(f);
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
         public static void Ejecutar(Opciones o, Action<string> log)
         {
             Avisos.Clear();
@@ -46,8 +104,7 @@ namespace Asistente
             }
             Paquete.Comprobar(zip);
             var m = Aplicacion.LeerManifiesto(zip);
-            try { Directory.CreateDirectory(o.Raiz); }
-            catch (Exception e) { throw new IOException("No se pudo crear la carpeta " + o.Raiz + " (" + e.Message + "). Elige otra con «Cambiar…»."); }
+            o.Raiz = CarpetaDeInstalacion(o.Raiz, log);
             // el mismo puerto que ya tenía (si se reinstala); si lo tiene otro programa, el siguiente libre
             var sv = new Servidor(o.Raiz, o.Puerto ?? Servidor.PuertoGuardado(o.Raiz));
 
@@ -416,7 +473,7 @@ namespace Asistente
         [STAThread]
         static int Main(string[] a)
         {
-            var defecto = @"C:\Baldera\AsistenteCompras";
+            var defecto = Instalacion.CarpetaPorDefecto;
             if (a.Contains("--auto"))
             {
                 // Sin ventanas: para instalar en esta misma PC y para las pruebas. Usa el programa que trae dentro;
