@@ -59,21 +59,12 @@ export function leerReporte(datos: ArrayBuffer | Uint8Array): Reporte {
   return { columnas: columnas.map(c => c.nombre), filas: out, periodo, encabezado: hr + 1, hoja };
 }
 
-/** A qué módulo pertenece un artículo según su nombre en el ERP:
- *  los que empiezan con "EP" son Equipos propios; los demás equipos son de Claro.
- *  Accesorios no se filtra por nombre (viene en su propio reporte). */
+/** A qué módulo pertenece un artículo según su nombre en el ERP: los que empiezan con "EP" son Equipos propios.
+ *  Ya NO se usa al cargar la existencia (viene filtrada por módulo desde el ERP). Solo sirve para los archivos que traen
+ *  todos los módulos juntos (historial de repartos, ventas con detalle), donde hay que separar. */
 export function perteneceAModulo(nombre: string, modulo: 'claro' | 'ep' | 'acc'): boolean {
   const ep = /^\s*EP[\s-]/i.test(nombre);
   return modulo === 'ep' ? ep : modulo === 'claro' ? !ep : true;
-}
-
-/** De qué módulo es una existencia que llegó sin decirlo (sin _ep/_claro/_acc en el nombre), mirando sus artículos.
- *  Si trae artículos «EP» es de Equipos propios (si además trae otros, al cargar solo se usan los «EP»).
- *  Si no trae ninguno no se puede saber: puede ser de Claro o de Accesorios. */
-export function moduloDeExistencia(datos: ArrayBuffer | Uint8Array): { modulo: 'ep' | null; ep: number; otros: number } {
-  let ep = 0, otros = 0;
-  try { for (const f of leerReporte(datos).filas) if (perteneceAModulo(f.nombre, 'ep')) ep++; else otros++; } catch { /* no se pudo leer */ }
-  return { modulo: ep > 0 ? 'ep' : null, ep, otros };
 }
 
 /** Cuánto se parecen dos existencias (0 a 1): por cada artículo, lo que tienen en común sobre lo que tienen entre las dos

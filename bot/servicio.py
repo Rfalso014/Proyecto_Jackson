@@ -264,8 +264,8 @@ def editar_reporte(rid: int, valores: dict) -> dict:
         v = valores["periodo_rel"]
         if v and v.get("meses") is not None:
             meses = int(v.get("meses") or 0)
-            if not 1 <= meses <= 24:
-                raise ValueError("Los meses van de 1 a 24.")
+            if not 1 <= meses <= 120:
+                raise ValueError("Pon cuántos meses eliges en el ERP (1 o más).")
             r["periodo_rel"] = {"meses": meses}
         elif v:
             dias = int(v.get("dias") or 0)

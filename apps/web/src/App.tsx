@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { calcModelo, conCantidadesTraslado, conDecisionesParado, conPerfil, conSustitutos, crearFnRuta } from '@baldera/core/calculo';
 import { MODULOS, type LineaPedido, type Modulo } from '@baldera/core/tipos';
+import { cambioDeSesion } from './sesion.ts';
 import { api, type Sesion } from './api.ts';
 import { Ctx, type Estado, type Lineas } from './estado.ts';
 import { Compra } from './componentes/Compra.tsx';
@@ -169,7 +170,7 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
               <li className="menu-title">{usuario.nombre} · {usuario.rol === 'almacen' ? 'almacén (solo consulta)' : 'comprador'}</li>
               <li><button onClick={() => setMiClave(true)}>Cambiar mi contraseña</button></li>
               {!soloLectura && <li><a href="/grabar-remoto" target="_blank" rel="noopener">Grabar reporte del ERP (desde cualquier PC)</a></li>}
-              <li><button onClick={async () => { await api.logout().catch(() => null); qc.clear(); location.reload(); }}>Salir</button></li>
+              <li><button onClick={async () => { await api.logout().catch(() => null); await cambioDeSesion(qc); }}>Salir</button></li>
             </ul></div>}
         </header>
 

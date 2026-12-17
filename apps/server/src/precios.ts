@@ -176,6 +176,7 @@ export async function guardarListaErp(db: Db, nombre: string, datos: Uint8Array,
     return resumen;
   }
   await db.tx(async q => {
+    await q('delete from erp_listas where not colocada');   // la que esperaba es más vieja que esta
     await q('delete from erp_precios');
     for (let k = 0; k < r.articulos.length; k += 300) {
       const parte = r.articulos.slice(k, k + 300);

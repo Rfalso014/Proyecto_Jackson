@@ -272,13 +272,14 @@ export function PeriodoVentas({ r, abierto = false, aviso: avisoProp }: { r: Rep
   const aviso: Aviso = useContext(Ctx)?.aviso ?? avisoProp ?? (t => alert(t));
   const qc = useQueryClient();
   const [ver, setVer] = useState(abierto);
-  const [meses, setMeses] = useState(r.periodo_rel?.meses ?? 3);
+  const [meses, setMeses] = useState<number | null>(r.periodo_rel?.meses ?? null);
   const [guardando, setGuardando] = useState(false);
   useEffect(() => setVer(abierto), [abierto]);
   // como el ERP: con N meses, Desde = día 1 del mes de hace N-1 meses y Hasta = hoy
-  const fin = new Date(), ini = new Date(fin.getFullYear(), fin.getMonth() - (meses - 1), 1);
+  const fin = new Date(), ini = meses ? new Date(fin.getFullYear(), fin.getMonth() - (meses - 1), 1) : null;
   const f = (d: Date) => d.toLocaleDateString('es-DO', { day: '2-digit', month: '2-digit', year: 'numeric' });
   const guardar = async () => {
+    if (!meses) { aviso('Escribe cuántos «Meses» eliges en el ERP.', 'warning'); return; }
     setGuardando(true);
     try {
       const x = await api.botEditar(r.id, { periodo_rel: { meses } });
@@ -293,10 +294,10 @@ export function PeriodoVentas({ r, abierto = false, aviso: avisoProp }: { r: Rep
       <div className="text-xs opacity-70">El Excel de ventas no trae las fechas. Pon el mismo número de «Meses» que eliges en facturación; se usa en cada descarga.</div>
       <label className="flex items-center gap-2">
         <span>Meses</span>
-        <input type="number" min={1} max={24} className="input input-sm w-20 num" value={meses} onChange={e => setMeses(Math.max(1, Math.min(24, Number(e.target.value) || 1)))} aria-label="Meses que eliges en el ERP" />
+        <input type="number" min={1} max={120} placeholder="?" className="input input-sm w-20 num" value={meses ?? ''} onChange={e => setMeses(e.target.value ? Math.max(1, Math.min(120, Math.round(Number(e.target.value)) || 1)) : null)} aria-label="Meses que eliges en el ERP" />
       </label>
-      <div className="text-xs opacity-70">Hoy sería: Desde <b>{f(ini)}</b> Hasta <b>{f(fin)}</b></div>
-      <button className="btn btn-sm btn-primary" disabled={guardando} onClick={guardar}>{guardando ? <span className="loading loading-spinner loading-xs" /> : <Ico n="check" className="w-4 h-4" />}Guardar fechas</button>
+      {ini && <div className="text-xs opacity-70">Hoy sería: Desde <b>{f(ini)}</b> Hasta <b>{f(fin)}</b></div>}
+      <button className="btn btn-sm btn-primary" disabled={guardando || !meses} onClick={guardar}>{guardando ? <span className="loading loading-spinner loading-xs" /> : <Ico n="check" className="w-4 h-4" />}Guardar fechas</button>
     </div>
   );
 }
@@ -534,7 +535,7 @@ function Entrada({ E }: { E: EstadoEntrada }) {
   const subir = async (files: FileList | null) => {
     if (!files?.length) return;
     const fd = new FormData(); [...files].slice(0, 2).forEach(f => fd.append('archivo', f, f.name));
-    try { await api.subirEntrada(fd); await qc.invalidateQueries({ queryKey: ['entrada'] }); } catch (e) { aviso((e as Error).message, 'error'); }
+    try { await api.subirEntrada(fd); await qc.invalidateQueries(); }   // lo importado a mano ya está en uso catch (e) { aviso((e as Error).message, 'error'); }
     finally { if (input.current) input.current.value = ''; }
   };
   return (

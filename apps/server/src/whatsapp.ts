@@ -68,10 +68,28 @@ function apagado(error: string | null) {
   if (c) c.destroy().catch(() => {});
 }
 
+/** whatsapp-web.js deja promesas sin atender en sus propios manejadores (p. ej. al cerrar la sesión desde el teléfono
+    navega, y si el navegador ya se cerró falla con «detached Frame»). Sin esto, Node apaga todo el servidor.
+    Solo se aguantan los errores que vienen de whatsapp-web.js o de puppeteer; cualquier otro sigue tumbando el proceso como antes. */
+let guardaInstalada = false;
+function instalarGuarda(log: (t: string) => void) {
+  if (guardaInstalada) return;
+  guardaInstalada = true;
+  process.on('unhandledRejection', (motivo) => {
+    const pila = motivo instanceof Error ? String(motivo.stack ?? '') : '';
+    if (/whatsapp-web\.js|puppeteer-core/.test(pila)) {
+      log('WhatsApp: error interno ignorado (el servidor sigue): ' + (motivo as Error).message.split('\n')[0]);
+      return;
+    }
+    throw motivo;
+  });
+}
+
 /** Abre WhatsApp Web. Si ya hay sesión vinculada entra solo; si no, deja el QR en el estado. */
 export async function conectar(db: Db, log: (t: string) => void = () => {}) {
   base = db;
   if (cliente) return estado(true);
+  instalarGuarda(log);
   const ruta = navegador();
   const m = await import('whatsapp-web.js');
   const W = (m.default ?? m) as typeof import('whatsapp-web.js');

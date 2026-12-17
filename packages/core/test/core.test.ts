@@ -2,7 +2,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import * as XLSX from 'xlsx';
 import { describe, expect, it } from 'vitest';
 import {
-  agrupar, calcModelo, combinar, conCantidadesTraslado, conDecisionesParado, conSustitutos, coincidenciaSegura, crearComparador, esPaginaJs, extraerPrecios, leerListaErp, extraerPreciosJson, numeroPrecio, paradosSinDestino, sugerirModelos, todosLosTraslados, crearFnRuta, perteneceAModulo, leerReporte, moduloDeExistencia, repartoAuto, separarColor, sugColores, trasladosModelo,
+  agrupar, calcModelo, combinar, conCantidadesTraslado, conDecisionesParado, conSustitutos, coincidenciaSegura, crearComparador, esPaginaJs, extraerPrecios, leerListaErp, extraerPreciosJson, numeroPrecio, paradosSinDestino, sugerirModelos, todosLosTraslados, crearFnRuta, perteneceAModulo, leerReporte, repartoAuto, separarColor, sugColores, trasladosModelo,
   planearRuta, minutosDeMas, fmtMin,
   type Contexto, type Modelo, type Tienda,
 } from '../src/index.ts';
@@ -141,12 +141,9 @@ describe.skipIf(!hay)('reportes reales del ERP', () => {
 describe('existencia sin módulo en el nombre (ExportXls tal como sale del ERP)', () => {
   const libro = (filas: unknown[][]) => { const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(filas), 'Sheet'); return new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer); };
   const cab = [['Marca', 'Proveedor', null, null, 'Estado'], [], ['Cantidad', null, null, null, null, null, null, null, 'Entidad'], ['Mod.', null, null, 'Modelo', null, null, null, null, 'BCM AILA', 'Total']];
-  it('si trae artículos «EP» (aunque venga mezclada con Claro) es de Equipos propios', () => {
-    const r = moduloDeExistencia(libro([...cab, ['8119', null, null, 'EP SAMSUNG A37 5G 256GB/8RAM', null, null, null, null, 1, 1], ['7008360', null, null, '7008360 TELEFONO FIJO LOGIC FIXO 100', null, null, null, null, 2, 2], ['Total', null, null, null, null, null, null, null, 3, 3]]));
-    expect(r).toEqual({ modulo: 'ep', ep: 1, otros: 1 });
-  });
-  it('si no trae ninguno «EP» no se adivina (puede ser Claro o Accesorios)', () => {
-    expect(moduloDeExistencia(libro([...cab, ['7008360', null, null, 'TELEFONO FIJO LOGIC FIXO 100', null, null, null, null, 2, 2]])).modulo).toBeNull();
+  it('se leen todos sus artículos, empiecen o no con «EP» (la existencia ya viene filtrada del ERP)', () => {
+    const r = leerReporte(libro([...cab, ['8119', null, null, 'EP SAMSUNG A37 5G 256GB/8RAM', null, null, null, null, 1, 1], ['7008360', null, null, '7008360 TELEFONO FIJO LOGIC FIXO 100', null, null, null, null, 2, 2], ['Total', null, null, null, null, null, null, null, 3, 3]]));
+    expect(r.filas.map(f => f.codigo)).toEqual(['8119', '7008360']);
   });
 });
 

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  agrupar, combinar, conCantidadesTraslado, conDecisionesParado, conPerfil, conSustitutos, crearFnRuta, esOficinaClaro, leerReporte, MODULOS, OFICINAS_CLARO, perteneceAModulo, repartoAuto, titulo, todosLosTraslados,
+  agrupar, combinar, conCantidadesTraslado, conDecisionesParado, conPerfil, conSustitutos, crearFnRuta, esOficinaClaro, leerReporte, MODULOS, OFICINAS_CLARO, repartoAuto, titulo, todosLosTraslados,
   type DevolucionClaro, type ItemRuta,
   type Analisis, type CantidadTraslado, type DecisionParado, type ParadoDesde, type Contexto, type LineaPedido, type Modulo, type Pedido, type Tienda, type TrasladoAceptado, type Zona,
 } from '@baldera/core';
@@ -63,10 +63,10 @@ export interface NuevaCarga {
 export async function guardarCarga(db: Db, c: NuevaCarga) {
   const T = await tiendas(db);
   const rv0 = leerReporte(c.ventas.datos), re0 = leerReporte(c.existencia.datos);
-  // Equipos propios = artículos que empiezan con "EP"; Claro = los demás, menos lo que ya es de Accesorios;
-  // Accesorios = todo lo del reporte que se sube en Accesorios. Lo del otro módulo no se usa.
+  // La existencia ya viene filtrada por módulo desde el ERP: se usa todo lo que trae (también los artículos «EP» en Claro).
+  // Lo único que se aparta en Claro es lo que ya es de Accesorios.
   const deAcc = c.modulo === 'claro' ? new Set((await db.q<{ codigo: string }>(`select codigo from articulos where modulo = 'acc'`)).map(r => r.codigo)) : new Set<string>();
-  const entra = (f: { codigo: string; nombre: string }) => perteneceAModulo(f.nombre, c.modulo) && !deAcc.has(f.codigo);
+  const entra = (f: { codigo: string; nombre: string }) => !deAcc.has(f.codigo);
   const rv = { ...rv0, filas: rv0.filas.filter(entra) };
   const re = { ...re0, filas: re0.filas.filter(entra) };
   const deAccesorios = new Set([...rv0.filas, ...re0.filas].filter(f => deAcc.has(f.codigo)).map(f => f.codigo)).size;
@@ -74,9 +74,8 @@ export async function guardarCarga(db: Db, c: NuevaCarga) {
   const catalogo = new Set((await db.q<{ codigo: string }>('select codigo from articulos where modulo = $1', [c.modulo])).map(r => r.codigo));
   const ignorar = (await db.q<{ nombre: string }>('select nombre from columnas_ignoradas')).map(r => r.nombre);
   const comb = combinar(rv, re, T, catalogo, ignorar);
-  if (!comb.articulos.length) throw new Error(c.modulo === 'ep'
-    ? 'El archivo de existencia no tiene artículos de Equipos propios (los que empiezan con "EP"). ¿Elegiste el módulo correcto?'
-    : c.modulo === 'claro' ? (deAccesorios ? `Todo lo que trae el archivo es de Equipos propios ("EP") o ya está en Accesorios (${deAccesorios} artículos). ¿Elegiste el módulo correcto?` : 'El archivo de existencia solo tiene artículos "EP" (Equipos propios). ¿Elegiste el módulo correcto?')
+  if (!comb.articulos.length) throw new Error(c.modulo === 'claro' && deAccesorios
+    ? `Todo lo que trae el archivo ya está en Accesorios (${deAccesorios} artículos). ¿Elegiste el módulo correcto?`
     : 'El archivo de existencia no tiene artículos. ¿Elegiste los archivos correctos?');
   const resumen = {
     articulos: comb.articulos.length, deOtroModulo, deAccesorios, revision: c.revision ?? null, desconocidas: comb.desconocidas, ignoradasVentas: comb.ignoradasVentas,
@@ -89,7 +88,8 @@ export async function guardarCarga(db: Db, c: NuevaCarga) {
     const colocada = c.colocada !== false || !(await q<{ n: number }>('select 1 as n from cargas where modulo = $1 and colocada limit 1', [c.modulo])).length;
     enUso = colocada;
     // en espera solo queda la más nueva de cada módulo: la anterior que no se colocó ya no sirve
-    if (!colocada) await q('delete from cargas where modulo = $1 and not colocada', [c.modulo]);
+    // (y si esta se usa ya, lo que esperaba es más viejo: si se colocara después, taparía a esta)
+    await q('delete from cargas where modulo = $1 and not colocada', [c.modulo]);
     const [{ id }] = await q<{ id: number }>(
       `insert into cargas (modulo, desde, hasta, dias, nombre_ventas, nombre_existencia, archivo_ventas, archivo_existencia, resumen, colocada, origen)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id`,

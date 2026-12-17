@@ -2,7 +2,9 @@
    - Si no hay usuarios, la app queda abierta; desde la web se puede crear el primer usuario («comprador»).
    - Con usuarios: cookie de sesión HttpOnly + SameSite=Strict (y Secure por HTTPS), 12 horas. En la base se guarda el hash del token.
    - Roles: "comprador" puede todo y administra usuarios; "almacen" solo consulta y descarga (GET).
-   - Contraseñas con scrypt y sal; comparación en tiempo constante; límite de intentos fallidos por IP. */
+   - Contraseñas con scrypt y sal; comparación en tiempo constante (también si el usuario no existe).
+   - Límite de intentos fallidos por PC y usuario (ver `Limite`): nadie puede bloquear a los demás.
+   - «Crear cuenta» desde la pantalla de entrada: la cuenta queda pendiente hasta que un comprador la aprueba. */
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from './db.ts';
@@ -71,6 +73,35 @@ const claveNueva = (x: unknown) => {
 };
 const prohibido = (m: string) => Object.assign(new Error(m), { statusCode: 403 });
 
+/** Quién intenta entrar. Detrás de un proxy de esta misma PC (Tailscale Serve, Caddy…) todos llegan desde 127.0.0.1:
+    entonces se usa la dirección que el proxy pone en X-Forwarded-For. Solo se cree a un proxy local; desde la red, la IP real. */
+export function clienteDe(req: FastifyRequest): string {
+  if (esLoopback(req.ip)) {
+    const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    if (xff) return xff.slice(0, 64);
+  }
+  return req.ip;
+}
+
+/** Contador de intentos con ventana: se cuenta ANTES de revisar la contraseña (así no se salta mandando muchos a la vez)
+    y el bloqueo dura `ms` desde el último intento fallido. */
+export class Limite {
+  private m = new Map<string, { n: number; hasta: number }>();
+  constructor(private max: number, private ms: number) {}
+  bloqueado(k: string, ahora = Date.now()) { const e = this.m.get(k); return !!e && e.hasta > ahora && e.n >= this.max; }
+  sumar(k: string, ahora = Date.now()) {
+    const e = this.m.get(k);
+    const g = e && e.hasta > ahora ? e : { n: 0, hasta: 0 };
+    g.n++; g.hasta = ahora + this.ms; this.m.set(k, g);
+    if (this.m.size > 5000) for (const [c, v] of this.m) if (v.hasta <= ahora) this.m.delete(c);
+  }
+  restar(k: string) { const e = this.m.get(k); if (e && --e.n <= 0) this.m.delete(k); }
+  borrar(k: string) { this.m.delete(k); }
+}
+/** 8 fallos seguidos con un mismo usuario desde una misma PC: esa PC no puede probar ese usuario por 15 minutos.
+    30 fallos desde una misma PC (con cualquier usuario): esa PC espera 15 minutos. Los demás siguen entrando. */
+const MAX_USUARIO = 8, MAX_PC = 30, VENTANA = 15 * 60000;
+
 export interface Auth { requiereLogin: () => Promise<boolean>; sesionDe: (req: FastifyRequest) => Promise<UsuarioSesion | null> }
 
 export function registrarAuth(app: FastifyInstance, db: Db): Auth {
@@ -83,7 +114,9 @@ export function registrarAuth(app: FastifyInstance, db: Db): Auth {
     return hayUsuarios;
   };
   const olvidar = () => { hayUsuarios = null; };
-  const fallos = new Map<string, { n: number; hasta: number }>();
+  const porUsuario = new Limite(MAX_USUARIO, VENTANA), porPc = new Limite(MAX_PC, VENTANA);
+  const registros = new Limite(5, 60 * 60000);                  // «Crear cuenta»: 5 por hora desde una misma PC
+  const HASH_FALSO = hashClave(randomBytes(16).toString('hex')); // para tardar lo mismo si el usuario no existe
 
   const sesionDe = async (req: FastifyRequest): Promise<UsuarioSesion | null> => {
     const token = leerCookie(req, COOKIE); if (!token) return null;
@@ -106,7 +139,7 @@ export function registrarAuth(app: FastifyInstance, db: Db): Auth {
 
   app.addHook('onRequest', async (req: FastifyRequest, rep: FastifyReply) => {
     if (!req.url.startsWith('/api/')) return;
-    const libre = ['/api/login', '/api/sesion', '/api/estado', '/api/primer-usuario'].some(p => req.url.startsWith(p));
+    const libre = ['/api/login', '/api/sesion', '/api/estado', '/api/primer-usuario', '/api/crear-cuenta'].some(p => req.url.startsWith(p));
     if (libre || !(await requiereLogin())) return;
     const u = await sesionDe(req);
     if (!u) return rep.code(401).send({ error: 'Inicia sesión' });
@@ -118,18 +151,40 @@ export function registrarAuth(app: FastifyInstance, db: Db): Auth {
   app.get('/api/sesion', async req => ({ requiereLogin: await requiereLogin(), usuario: await sesionDe(req) }));
 
   app.post('/api/login', async (req, rep) => {
-    const ip = req.ip, f = fallos.get(ip);
-    if (f && f.n >= 8 && f.hasta > Date.now()) return rep.code(429).send({ error: 'Demasiados intentos. Espera 15 minutos.' });
-    const b = req.body as { usuario?: string; clave?: string };
-    const [u] = await db.q<{ id: number; hash: string }>('select id, hash from usuarios where usuario = $1 and activo', [String(b.usuario || '').trim().toLowerCase()]);
-    if (!u || !verificarClave(String(b.clave || ''), u.hash)) {
-      const g = f && f.hasta > Date.now() ? f : { n: 0, hasta: Date.now() + 15 * 60000 }; g.n++; fallos.set(ip, g);
-      return rep.code(401).send({ error: 'Usuario o contraseña incorrectos' });
-    }
-    fallos.delete(ip);
+    const b = (req.body ?? {}) as { usuario?: string; clave?: string };
+    const usuario = String(b.usuario || '').trim().toLowerCase().slice(0, 60);
+    const pc = clienteDe(req), kU = pc + '|' + usuario;
+    if (porUsuario.bloqueado(kU) || porPc.bloqueado(pc)) return rep.code(429).send({ error: 'Demasiados intentos fallidos desde esta PC. Espera 15 minutos.' });
+    // se cuenta ya, antes de esperar a la base: cien intentos a la vez cuentan como cien
+    porUsuario.sumar(kU); porPc.sumar(pc);
+    const [u] = await db.q<{ id: number; hash: string; activo: boolean; pendiente: boolean }>(
+      'select id, hash, activo, pendiente from usuarios where usuario = $1', [usuario]);
+    // siempre se calcula el scrypt (con un hash falso si no existe): la respuesta tarda lo mismo exista o no el usuario
+    const bien = verificarClave(String(b.clave || ''), u?.hash ?? HASH_FALSO) && !!u;
+    if (!bien || (!u.activo && !u.pendiente)) return rep.code(401).send({ error: 'Usuario o contraseña incorrectos' });
+    porUsuario.borrar(kU); porPc.restar(pc);
+    // solo quien sabe la contraseña llega aquí: decirle que falta la aprobación no descubre nada a nadie más
+    if (u.pendiente) return rep.code(403).send({ error: 'Tu cuenta todavía no está aprobada. Pide a un comprador que la apruebe en Ajustes → Usuarios.' });
     await abrirSesion(req, rep, u.id);
-    await db.q('insert into eventos (tipo, usuario, detalle) values ($1,$2,$3)', ['login', String(b.usuario), JSON.stringify({ ip })]);
+    await db.q('insert into eventos (tipo, usuario, detalle) values ($1,$2,$3)', ['login', usuario, JSON.stringify({ ip: pc })]);
     return { ok: true };
+  });
+
+  /* «Crear cuenta» desde la pantalla de entrada (solo cuando ya hay usuarios; sin usuarios se usa Ajustes).
+     La cuenta queda desactivada y pendiente, con rol «almacen», hasta que un comprador la aprueba.
+     La respuesta es la misma aunque el usuario ya exista: así no sirve para averiguar qué usuarios hay. */
+  app.post('/api/crear-cuenta', async (req, rep) => {
+    if (!(await requiereLogin())) return rep.code(409).send({ error: 'Todavía no hay usuarios: crea el primero en Ajustes → Inicio de sesión.' });
+    const pc = clienteDe(req);
+    if (registros.bloqueado(pc)) return rep.code(429).send({ error: 'Ya se pidieron varias cuentas desde esta PC. Espera una hora.' });
+    const b = (req.body ?? {}) as { usuario?: string; nombre?: string; clave?: string };
+    const usuario = nombreUsuario(b.usuario), nombre = nombreCompleto(b.nombre), clave = claveNueva(b.clave);
+    registros.sumar(pc);
+    const hash = hashClave(clave);
+    const [u] = await db.q<{ id: number }>(`insert into usuarios (usuario, nombre, rol, hash, activo, pendiente)
+      values ($1, $2, 'almacen', $3, false, true) on conflict (usuario) do nothing returning id`, [usuario, nombre, hash]);
+    await db.q('insert into eventos (tipo, usuario, detalle) values ($1,$2,$3)', [u ? 'cuenta_pedida' : 'cuenta_pedida_repetida', usuario, JSON.stringify({ ip: pc })]);
+    return { ok: true, mensaje: 'Listo. Tu cuenta queda pendiente: un comprador tiene que aprobarla en Ajustes → Usuarios. Después entras con tu usuario y contraseña.' };
   });
 
   app.post('/api/logout', async (req, rep) => {
@@ -145,7 +200,7 @@ export function registrarAuth(app: FastifyInstance, db: Db): Auth {
     const b = (req.body ?? {}) as { usuario?: string; nombre?: string; clave?: string };
     const usuario = nombreUsuario(b.usuario), nombre = nombreCompleto(b.nombre), clave = claveNueva(b.clave);
     const [ya] = await db.q('select 1 from usuarios where usuario = $1', [usuario]);
-    if (ya) return rep.code(409).send({ error: `Ya existe el usuario «${usuario}» (desactivado): elige otro nombre.` });
+    if (ya) return rep.code(409).send({ error: 'Ese usuario no se puede usar: elige otro nombre.' });
     const [u] = await db.q<{ id: number }>(`insert into usuarios (usuario, nombre, rol, hash)
       select $1, $2, 'comprador', $3 where not exists (select 1 from usuarios where activo) returning id`, [usuario, nombre, hashClave(clave)]);
     if (!u) return rep.code(409).send({ error: 'Ya hay usuarios creados: inicia sesión.' });
@@ -172,7 +227,7 @@ export function registrarAuth(app: FastifyInstance, db: Db): Auth {
   /* Administración de usuarios: solo «comprador». */
   app.get('/api/usuarios', async req => {
     soloComprador(req);
-    return db.q('select id, usuario, nombre, rol, activo, creado from usuarios order by activo desc, nombre');
+    return db.q('select id, usuario, nombre, rol, activo, pendiente, creado from usuarios order by pendiente desc, activo desc, nombre');
   });
   app.post('/api/usuarios', async (req, rep) => {
     soloComprador(req);
@@ -199,11 +254,21 @@ export function registrarAuth(app: FastifyInstance, db: Db): Auth {
     const cambios: string[] = [];
     if (b.nombre !== undefined) { await db.q('update usuarios set nombre = $1 where id = $2', [nombreCompleto(b.nombre), id]); cambios.push('nombre'); }
     if (rol !== u.rol) { await db.q('update usuarios set rol = $1 where id = $2', [rol, id]); cambios.push('rol'); }
-    if (activo !== u.activo) { await db.q('update usuarios set activo = $1 where id = $2', [activo, id]); cambios.push(activo ? 'activado' : 'desactivado'); }
+    if (activo !== u.activo) { await db.q('update usuarios set activo = $1, pendiente = false where id = $2', [activo, id]); cambios.push(activo ? 'activado' : 'desactivado'); }
     if (b.clave !== undefined && b.clave !== '') { await db.q('update usuarios set hash = $1 where id = $2', [hashClave(claveNueva(b.clave)), id]); cambios.push('clave'); }
     if (cambios.some(c => c === 'clave' || c === 'rol' || c === 'desactivado')) await db.q('delete from sesiones where usuario_id = $1', [id]);
     olvidar();
     await db.q('insert into eventos (tipo, usuario, detalle) values ($1,$2,$3)', ['usuario_cambiado', req.usuario!.usuario, JSON.stringify({ usuario: u.usuario, cambios })]);
+    return { ok: true };
+  });
+
+  /* Rechazar una cuenta pedida: se borra (solo si sigue pendiente; las demás se desactivan, no se borran). */
+  app.delete('/api/usuarios/:id', async (req, rep) => {
+    soloComprador(req);
+    const id = Number((req.params as { id: string }).id);
+    const [u] = await db.q<{ usuario: string }>('delete from usuarios where id = $1 and pendiente returning usuario', [id]);
+    if (!u) return rep.code(409).send({ error: 'Solo se pueden rechazar cuentas pendientes. Para quitar a alguien, desactívalo.' });
+    await db.q('insert into eventos (tipo, usuario, detalle) values ($1,$2,$3)', ['cuenta_rechazada', req.usuario!.usuario, JSON.stringify({ usuario: u.usuario })]);
     return { ok: true };
   });
 

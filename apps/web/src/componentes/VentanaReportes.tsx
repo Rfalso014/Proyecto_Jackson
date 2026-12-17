@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { MODULOS } from '@baldera/core/tipos';
 import { api, type HechoEntrada, type ReporteBot, type TipoBot } from '../api.ts';
 import { EnCurso } from './Archivos.tsx';
+import { hayNuevos, useNuevos } from './Nuevos.tsx';
 import { Ico, Ventana } from './ui.tsx';
 
 /* «Reportes» (botón de arriba): dos secciones.
@@ -29,7 +30,7 @@ export function VentanaReportes({ aviso, onCerrar, onGrabar, onIrBot }: { aviso:
   const elegir = (s: Seccion) => { setSec(s); localStorage.setItem('reportesSeccion', s); };
   const SECCIONES: [Seccion, string, string][] = [['bot', 'bot', 'Descargar con el bot'], ['mano', 'upload', 'Importar a mano']];
   return (
-    <Ventana ceja="Reportes del ERP" titulo="Bajar o importar los reportes" sub="Ventas, existencia y lista de precios. Lo nuevo queda listo para «Actualizar»; lo de antes pasa al Histórico." onCerrar={onCerrar} ancho="max-w-3xl">
+    <Ventana ceja="Reportes del ERP" titulo="Bajar o importar los reportes" sub="Ventas, existencia y lista de precios. Lo que importas a mano se usa al momento; lo de antes pasa al Histórico." onCerrar={onCerrar} ancho="max-w-3xl">
       <div className="px-6 pt-4">
         <div role="tablist" aria-label="Cómo traer los reportes" className="tabs tabs-box w-full">
           {SECCIONES.map(([s, ico, t]) => (
@@ -124,15 +125,16 @@ function AMano({ aviso }: { aviso: Aviso }) {
   const qB = useQuery({ queryKey: ['bot'], queryFn: api.botEstado, refetchInterval: 10000 });
   const qE = useQuery({ queryKey: ['entrada'], queryFn: api.entrada, refetchInterval: 5000 });
   const mesesBot = qB.data?.reportes.find(r => r.tipo === 'ventas')?.periodo_rel?.meses;
-  const [meses, setMeses] = useState<number | null>(null);
-  const m = meses ?? mesesBot ?? 3;
+  // undefined = todavía no lo tocaste (se muestra el que guardaste en el bot); null = lo dejaste vacío
+  const [meses, setMeses] = useState<number | null | undefined>(undefined);
+  const m = meses === undefined ? mesesBot ?? null : meses;
   const [archivos, setArchivos] = useState<File[]>([]);
   const [sobre, setSobre] = useState(false);
   const [enviando, setEnviando] = useState(false);
   const [desdeEnvio, setDesdeEnvio] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
 
-  const hoy = new Date(), ini = new Date(hoy.getFullYear(), hoy.getMonth() - (m - 1), 1);
+  const hoy = new Date(), ini = m ? new Date(hoy.getFullYear(), hoy.getMonth() - (m - 1), 1) : null;
   const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
   const agregar = (lista: FileList | File[] | null) => {
@@ -149,12 +151,12 @@ function AMano({ aviso }: { aviso: Aviso }) {
     setEnviando(true);
     const inicio = new Date().toISOString();
     const fd = new FormData();
-    fd.append('desde', iso(ini)); fd.append('hasta', iso(hoy));   // el período solo lo usan las ventas
+    if (ini) { fd.append('desde', iso(ini)); fd.append('hasta', iso(hoy)); }   // el período solo lo usan las ventas
     archivos.forEach(f => fd.append('archivo', f, f.name));
     try {
       await api.subirEntrada(fd);
       setDesdeEnvio(inicio); setArchivos([]);
-      await Promise.all([qc.invalidateQueries({ queryKey: ['entrada'] }), qc.invalidateQueries({ queryKey: ['nuevos'] }), qc.invalidateQueries({ queryKey: ['cargas'] }), qc.invalidateQueries({ queryKey: ['precios'] })]);
+      await qc.invalidateQueries();   // lo importado ya está en uso: se refresca todo
     } catch (e) { aviso((e as Error).message, 'error'); }
     finally { setEnviando(false); if (input.current) input.current.value = ''; }
   };
@@ -182,8 +184,9 @@ function AMano({ aviso }: { aviso: Aviso }) {
 
       {hayVentas && <div className="rounded-box border border-base-300 p-3 flex items-center gap-3 flex-wrap text-sm">
         <span className="font-medium">Si traes las ventas: ¿cuántos «Meses» elegiste en el ERP?</span>
-        <input type="number" min={1} max={24} className="input input-sm w-20 num" value={m} onChange={e => setMeses(Math.max(1, Math.min(24, Number(e.target.value) || 1)))} aria-label="Meses que elegiste en el ERP" />
-        <span className="text-xs opacity-70">Desde <b>{corta(iso(ini))}</b> Hasta <b>{corta(iso(hoy))}</b></span>
+        <input type="number" min={1} max={120} placeholder="?" className="input input-sm w-20 num" value={m ?? ''} onChange={e => setMeses(e.target.value ? Math.max(1, Math.min(120, Math.round(Number(e.target.value)) || 1)) : null)} aria-label="Meses que elegiste en el ERP" />
+        {ini ? <span className="text-xs opacity-70">Desde <b>{corta(iso(ini))}</b> Hasta <b>{corta(iso(hoy))}</b></span>
+          : <span className="text-xs text-warning">Escríbelos: sin ellos las ventas no se cargan.</span>}
       </div>}
 
       <div className="flex items-center gap-3">
@@ -202,6 +205,32 @@ function AMano({ aviso }: { aviso: Aviso }) {
           : <div className="text-xs opacity-70">Revisando los archivos…</div>}
         {resultado.some(h => h.estado === 'esperando') && <div className="text-xs opacity-70">«Esperando su pareja»: las ventas y la existencia se cargan juntas. Importa la que falta.</div>}
       </div>}
+      <Actualizar aviso={aviso} />
     </div>
   );
+}
+
+/** Lo que bajó el bot y espera: se puede usar desde aquí mismo, sin salir de la ventana. */
+function Actualizar({ aviso }: { aviso: Aviso }) {
+  const qc = useQueryClient();
+  const q = useNuevos();
+  const [enCurso, setEnCurso] = useState(false);
+  if (!hayNuevos(q.data)) return null;
+  const d = q.data!;
+  const que = [...d.cargas.map(c => MODULOS[c.modulo]), ...(d.lista ? ['la lista de precios'] : [])].join(', ');
+  const actualizar = async () => {
+    setEnCurso(true);
+    try {
+      const r = await api.colocarNuevos();
+      aviso(`Actualizado: ${[...r.modulos.map(m => MODULOS[m]), ...(r.precios ? ['la lista de precios'] : [])].join(', ')}. Lo de antes quedó en el Histórico.`, 'success');
+      await qc.invalidateQueries();
+    } catch (e) { aviso((e as Error).message, 'error'); await qc.invalidateQueries({ queryKey: ['nuevos'] }); }
+    finally { setEnCurso(false); }
+  };
+  return (
+    <div className="rounded-box border border-primary/40 bg-primary/5 p-3 flex items-center gap-3 flex-wrap">
+      <div className="text-sm min-w-0 flex-1"><span className="font-semibold">Hay datos nuevos esperando:</span> {que}.</div>
+      <button className="btn btn-primary btn-sm" disabled={enCurso} onClick={actualizar}>
+        {enCurso ? <span className="loading loading-spinner loading-xs" /> : <Ico n="check" className="w-4 h-4" />}Actualizar</button>
+    </div>);
 }

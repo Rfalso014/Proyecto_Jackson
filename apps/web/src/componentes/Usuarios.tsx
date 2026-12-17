@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type UsuarioApp } from '../api.ts';
+import { cambioDeSesion } from '../sesion.ts';
 import { Ico, Ventana } from './ui.tsx';
 
 type Aviso = (t: string, k?: 'success' | 'error') => void;
@@ -17,10 +18,12 @@ export function Usuarios({ aviso }: { aviso: Aviso }) {
   const yo = qS.data?.usuario ?? null;
   const qU = useQuery({ queryKey: ['usuarios'], queryFn: api.usuarios, enabled: yo?.rol === 'comprador' });
   if (!qS.data) return null;
-  if (!qS.data.requiereLogin) return <PrimerUsuario aviso={aviso} onListo={() => { qc.clear(); location.reload(); }} />;
+  if (!qS.data.requiereLogin) return <PrimerUsuario aviso={aviso} onListo={() => cambioDeSesion(qc)} />;
   if (yo?.rol !== 'comprador') return null;
   const recargar = () => qc.invalidateQueries({ queryKey: ['usuarios'] });
-  return (
+  const pendientes = (qU.data ?? []).filter(u => u.pendiente), resto = (qU.data ?? []).filter(u => !u.pendiente);
+  return (<>
+    {pendientes.length > 0 && <Pendientes lista={pendientes} aviso={aviso} onCambio={recargar} />}
     <section className="rounded-box bg-base-100 border border-base-300" aria-labelledby="usuarios-titulo">
       <div className="px-4 py-3 border-b border-base-300"><div id="usuarios-titulo" className="font-bold">Usuarios</div>
         <div className="text-xs opacity-60">Quién puede entrar. «Comprador» puede todo; «Almacén» solo consulta y descarga.</div></div>
@@ -28,10 +31,36 @@ export function Usuarios({ aviso }: { aviso: Aviso }) {
         {qU.isLoading ? <span className="loading loading-spinner loading-sm" /> : qU.isError ? <div className="alert alert-error text-sm">{(qU.error as Error).message}</div> : (
           <div className="overflow-x-auto"><table className="table table-sm">
             <thead><tr><th>Usuario</th><th>Nombre</th><th>Rol</th><th>Estado</th><th /></tr></thead>
-            <tbody>{(qU.data ?? []).map(u => <FilaUsuario key={u.id} u={u} esYo={u.id === yo.id} aviso={aviso} onCambio={recargar} />)}</tbody>
+            <tbody>{resto.map(u => <FilaUsuario key={u.id} u={u} esYo={u.id === yo.id} aviso={aviso} onCambio={recargar} />)}</tbody>
           </table></div>)}
         <NuevoUsuario aviso={aviso} onCreado={recargar} />
       </div>
+    </section></>);
+}
+
+/** Cuentas pedidas con «Crear cuenta» en la pantalla de entrada: el comprador las aprueba (eligiendo el rol) o las rechaza. */
+function Pendientes({ lista, aviso, onCambio }: { lista: UsuarioApp[]; aviso: Aviso; onCambio: () => void }) {
+  const [ocupado, setOcupado] = useState<number | null>(null);
+  const hacer = async (u: UsuarioApp, f: () => Promise<unknown>, ok: string) => {
+    setOcupado(u.id);
+    try { await f(); aviso(ok, 'success'); onCambio(); } catch (e) { aviso((e as Error).message, 'error'); } finally { setOcupado(null); }
+  };
+  return (
+    <section className="rounded-box bg-base-100 border-2 border-warning/50" aria-labelledby="pendientes-titulo">
+      <div className="px-4 py-3 border-b border-base-300"><div id="pendientes-titulo" className="font-bold">Cuentas por aprobar <span className="badge badge-warning badge-sm ml-1">{lista.length}</span></div>
+        <div className="text-xs opacity-70">Las pidieron desde la pantalla de entrada. No pueden entrar hasta que las apruebes. Si no conoces a la persona, recházala.</div></div>
+      <ul className="divide-y divide-base-300">
+        {lista.map(u => (
+          <li key={u.id} className="px-4 py-3 flex flex-wrap items-center gap-3">
+            <div className="min-w-48"><div className="font-medium">{u.nombre}</div>
+              <div className="text-xs opacity-60"><span className="font-mono">{u.usuario}</span> · pedida el {new Date(u.creado).toLocaleString('es-DO', { dateStyle: 'medium', timeStyle: 'short' })}</div></div>
+            <div className="ml-auto flex flex-wrap gap-2">
+              <button className="btn btn-sm btn-primary" disabled={ocupado === u.id} onClick={() => hacer(u, () => api.cambiarUsuario(u.id, { activo: true, rol: 'almacen' }), `${u.usuario} aprobado como ${ROL_TXT.almacen}`)}>Aprobar: Almacén</button>
+              <button className="btn btn-sm" disabled={ocupado === u.id} onClick={() => hacer(u, () => api.cambiarUsuario(u.id, { activo: true, rol: 'comprador' }), `${u.usuario} aprobado como ${ROL_TXT.comprador}`)}>Aprobar: Comprador</button>
+              <button className="btn btn-sm btn-ghost text-error" disabled={ocupado === u.id} onClick={() => hacer(u, () => api.rechazarUsuario(u.id), `Cuenta de ${u.usuario} rechazada`)}>Rechazar</button>
+            </div>
+          </li>))}
+      </ul>
     </section>);
 }
 

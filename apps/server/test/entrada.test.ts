@@ -24,7 +24,7 @@ beforeAll(async () => {
   db = await abrir({ dir: 'memory://' });
   E = await import('../src/entrada.ts');
   await db.q(`insert into articulos (modulo, codigo, nombre) values ('claro', '7013266', 'ROUTER BAC WI-FI TCL MW45'), ('claro', '7013716', 'SAM GALAXY A07 128/4 BLACK'),
-    ('acc', 'GAR152', 'ADAPTADOR USB-C 20W'), ('acc', 'CAB237', 'CABLE USB TIPO C')`);
+    ('acc', 'GAR152', 'ADAPTADOR USB-C 20W'), ('acc', 'CAB237', 'CABLE USB TIPO C'), ('ep', 'EP100', 'EP BLU C9 64GB GRIS'), ('ep', 'EP101', 'EP HONOR PLAY 10 NEGRO')`);
 }, 60_000);
 afterAll(async () => { await db?.cerrar(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -32,7 +32,7 @@ describe('existencia sin el módulo en el nombre (todavía sin cargas para compa
   it('si sus artículos ya se cargaron en Claro, es de Claro', async () => {
     await E.recibir(db, [{ nombre: 'ExportXls(5).xlsx', datos: existencia([['7013266', 'ROUTER BAC WI-FI TCL MW45'], ['7013716', 'SAM GALAXY A07 128/4 BLACK'], ['7099999', 'EQUIPO NUEVO X']]) }], {});
     expect(ultimo()).toMatchObject({ estado: 'esperando', modulo: 'claro' });
-    expect(ultimo().mensaje).toMatch(/Se reconoció como Claro: no trae «EP» y 2 de sus 3 artículos ya estaban en Claro/);
+    expect(ultimo().mensaje).toMatch(/Se reconoció como Claro: 2 de sus 3 artículos ya estaban en Claro/);
   });
 
   it('si son de Accesorios, es de Accesorios', async () => {
@@ -40,9 +40,15 @@ describe('existencia sin el módulo en el nombre (todavía sin cargas para compa
     expect(ultimo()).toMatchObject({ estado: 'esperando', modulo: 'acc' });
   });
 
-  it('solo con artículos «EP» es de Equipos propios', async () => {
+  it('si sus artículos ya se cargaron en Equipos propios, es de Equipos propios', async () => {
     await E.recibir(db, [{ nombre: 'ExportXls(7).xlsx', datos: existencia([['EP100', 'EP BLU C9 64GB GRIS'], ['EP101', 'EP HONOR PLAY 10 NEGRO']]) }], {});
     expect(ultimo()).toMatchObject({ estado: 'esperando', modulo: 'ep' });
+  });
+
+  it('que sus artículos empiecen con «EP» ya no decide nada (la existencia viene filtrada del ERP)', async () => {
+    await E.recibir(db, [{ nombre: 'ExportXls(7b).xlsx', datos: existencia([['EP900', 'EP NUEVO A'], ['EP901', 'EP NUEVO B']]) }], {});
+    expect(ultimo().estado).toBe('error');
+    expect(ultimo().mensaje).not.toMatch(/«EP»/);
   });
 
   it('vacía (solo los títulos): lo dice claro, no habla de «EP»', async () => {
@@ -54,7 +60,7 @@ describe('existencia sin el módulo en el nombre (todavía sin cargas para compa
   it('si no se conoce ninguno de sus artículos, pide el nombre (no adivina)', async () => {
     await E.recibir(db, [{ nombre: 'ExportXls(9).xlsx', datos: existencia([['ZZ1', 'ALGO NUEVO'], ['ZZ2', 'OTRA COSA']]) }], {});
     expect(ultimo().estado).toBe('error');
-    expect(ultimo().mensaje).toMatch(/ninguno de sus artículos se ha cargado antes/);
+    expect(ultimo().mensaje).toMatch(/ninguno de sus artículos se conoce todavía/);
   });
 });
 
@@ -93,5 +99,26 @@ describe('Claro y Equipos propios, comparando con la última existencia de cada 
     await E.recibir(db, [{ nombre: 'ExportXls(13).xlsx', datos: existencia([...EP.slice(0, 5), ['9999', 'OTRA COSA', 500]]) }], {});
     expect(ultimo().estado).toBe('error');
     expect(ultimo().mensaje).toMatch(/No se sabe de qué módulo es/);
+  });
+});
+
+describe('importar a mano desde la app: se usa al momento, sin pulsar «Actualizar»', () => {
+  const ventas = (filas: [string, string, number][]) => {
+    const ws = XLSX.utils.aoa_to_sheet([['Artículo Cod.', 'Artículo', 'BCN GURABO', 'Total'], ...filas.map(([c, n, q]) => [c, n, q, q]), ['Total', null, 0, 0]]);
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Sheet');
+    return new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer);
+  };
+  it('ventas y existencia importadas a mano quedan en uso, y lo que esperaba (más viejo) se quita', async () => {
+    // algo que bajó el bot antes y espera «Actualizar»
+    await db.q(`insert into cargas (modulo, dias, colocada, origen) values ('acc', 30, false, 'bot')`);
+    await E.recibir(db, [
+      { nombre: 'ventas.xlsx', datos: ventas([['GAR152', 'ADAPTADOR USB-C 20W', 4]]) },
+      { nombre: 'existencia_acc.xlsx', datos: existencia([['GAR152', 'ADAPTADOR USB-C 20W', 7], ['CAB237', 'CABLE USB TIPO C', 9]]) },
+    ], { desde: '2026-10-01', hasta: '2026-12-17' });
+    const hecho = E.estado().ultimos.find(h => h.tipo === 'carga' && h.modulo === 'acc');
+    expect(hecho?.mensaje).toMatch(/Accesorios actualizado/);
+    const [c] = await db.q<{ colocada: boolean; origen: string; dias: number }>(`select colocada, origen, dias from cargas where modulo = 'acc' order by id desc limit 1`);
+    expect(c).toMatchObject({ colocada: true, origen: 'web', dias: 78 });
+    expect(await db.q(`select 1 from cargas where modulo = 'acc' and not colocada`)).toHaveLength(0);
   });
 });

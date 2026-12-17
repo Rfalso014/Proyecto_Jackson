@@ -74,12 +74,12 @@ export interface ProgresoBot { modo?: 'grabando' | 'descargando'; abierto?: bool
 export interface HechoEntrada { archivo: string; fecha: string; estado: 'ok' | 'error' | 'esperando'; mensaje: string; tipo?: string | null; modulo?: string | null; origen?: string }
 export interface CargaEnEspera { id: number; modulo: Modulo; creado: string; desde: string | null; hasta: string | null; dias: number; origen: string | null;
   articulos: number; vendidas: number; existencia: number; actual: { desde: string | null; hasta: string | null; creado: string } | null }
-export interface HojaReporte { hoja: string; tipo: 'ventas' | 'existencia' | 'precios' | null; desde: string | null; hasta: string | null; ep: number; otros: number; filas: number }
+export interface HojaReporte { hoja: string; tipo: 'ventas' | 'existencia' | 'precios' | null; desde: string | null; hasta: string | null; filas: number }
 export interface Nuevos { cargas: CargaEnEspera[]; lista: { id: number; nombre: string; creado: string; resumen: { ep: number; claro: number; acc: number } } | null }
 export interface EstadoEntrada { ruta: string; carpetaProcesados: string; carpetaErrores: string; revision: string | null; esperando: string[];
   pendientes: { archivo: string; tipo: string; modulo: string; desde?: string | null; hasta?: string | null; recibido?: string; origen?: string }[]; ultimos: HechoEntrada[]; errores: string[] }
 
-export interface UsuarioApp { id: number; usuario: string; nombre: string; rol: 'comprador' | 'almacen'; activo: boolean; creado: string }
+export interface UsuarioApp { id: number; usuario: string; nombre: string; rol: 'comprador' | 'almacen'; activo: boolean; pendiente: boolean; creado: string }
 export interface Sesion { requiereLogin: boolean; usuario: { id: number; usuario: string; nombre: string; rol: 'comprador' | 'almacen' } | null }
 export interface Respaldos { base: 'postgres' | 'pglite'; respaldos: { archivo: string; fecha: string; bytes: number }[] }
 
@@ -102,6 +102,8 @@ export const api = {
   login: (usuario: string, clave: string) => pedir('/api/login', { method: 'POST', body: JSON.stringify({ usuario, clave }) }),
   logout: () => pedir('/api/logout', { method: 'POST', body: '{}' }),
   primerUsuario: (x: { usuario: string; nombre: string; clave: string }) => pedir('/api/primer-usuario', { method: 'POST', body: JSON.stringify(x) }),
+  crearCuenta: (x: { usuario: string; nombre: string; clave: string }) => pedir<{ ok: true; mensaje: string }>('/api/crear-cuenta', { method: 'POST', body: JSON.stringify(x) }),
+  rechazarUsuario: (id: number) => pedir('/api/usuarios/' + id, { method: 'DELETE' }),
   miClave: (actual: string, nueva: string) => pedir('/api/mi-clave', { method: 'POST', body: JSON.stringify({ actual, nueva }) }),
   usuarios: () => pedir<UsuarioApp[]>('/api/usuarios'),
   crearUsuario: (x: { usuario: string; nombre: string; rol: UsuarioApp['rol']; clave: string }) => pedir<{ id: number }>('/api/usuarios', { method: 'POST', body: JSON.stringify(x) }),

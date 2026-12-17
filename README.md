@@ -96,8 +96,8 @@ python -m venv bot\.venv
 bot\.venv\Scripts\pip install -r bot\requirements.txt
 ```
 **Navegador:** la página detecta los que hay instalados en la PC de la app (Edge, Chrome, Brave, Vivaldi, Opera, Chromium) y deja elegir uno para todos los reportes, o uno distinto por reporte. «Probar» lo abre oculto y lo cierra para confirmar que funciona. Firefox se muestra pero el bot no lo puede usar. Si el elegido se desinstala, el bot usa otro (Edge primero) y lo dice en el registro. Cada navegador guarda su propia sesión del ERP.
-**Actualizar:** lo que llega solo (bot o carpeta de entrada) no reemplaza enseguida lo que se está usando. Arriba aparece «Llegaron datos nuevos del ERP» con el botón **Actualizar**: se quitan los datos de ahora (quedan en el Histórico) y se usan los nuevos. Con la ✕ se descarta.
-**Los reportes que alimentan la app** (arriba en «Bot ERP», y la primera vez en la pantalla de inicio): un lugar para Ventas, Existencia y la Lista de precios. Se sube cada Excel en su lugar, o todos juntos; la app mira hoja por hoja qué es y, si no corresponde (por ejemplo, la existencia en el lugar de ventas, o la de otro módulo), lo dice ahí mismo. Las ventas del ERP no traen las fechas: se pide cuántos «Meses» eliges en el ERP (vienen puestos 3). «Actualizar» carga todo; lo de antes pasa al Histórico. El botón «Subir Excel» de arriba lleva ahí.
+**Actualizar:** lo que llega solo (bot o carpeta de entrada) no reemplaza enseguida lo que se está usando. Arriba aparece «Llegaron datos nuevos del ERP» con el botón **Actualizar**: se quitan los datos de ahora (quedan en el Histórico) y se usan los nuevos. Con la ✕ se descarta. Ese mismo botón sale debajo, en «Bajar o importar los reportes». Lo que **importas a mano** desde la app (arrastrando los Excel) se usa al momento: no hace falta pulsar «Actualizar».
+**Los reportes que alimentan la app** (arriba en «Bot ERP», y la primera vez en la pantalla de inicio): un lugar para Ventas, Existencia y la Lista de precios. Se sube cada Excel en su lugar, o todos juntos; la app mira hoja por hoja qué es y, si no corresponde (por ejemplo, la existencia en el lugar de ventas, o la de otro módulo), lo dice ahí mismo. Las ventas del ERP no traen las fechas: se pide cuántos «Meses» eliges en el ERP (los que sean; la app no pone ninguno por defecto). «Actualizar» carga todo; lo de antes pasa al Histórico. El botón «Subir Excel» de arriba lleva ahí.
 **Subir a mano:** en «Carpeta de entrada» se pueden arrastrar los Excel desde cualquier PC de la red; se cargan al momento. El servidor arranca el bot solo en `127.0.0.1:5186` con una clave interna (`data\bot\.clave`).
 
 ### Grabar un reporte desde otra PC (`/grabar-remoto`)
@@ -161,6 +161,8 @@ Mientras no exista ningún usuario activo, la app no pide login. Al crear el pri
 
 **Desde la app:** en **Ajustes → Inicio de sesión** se crea el primer usuario (queda «comprador» y con la sesión abierta). Desde ese momento, en **Ajustes → Usuarios** un comprador crea usuarios, cambia su rol, les pone otra contraseña y los activa o desactiva. Siempre tiene que quedar un comprador activo. Cada persona cambia su propia contraseña en el menú de su nombre → «Cambiar mi contraseña» (pide la actual). Al cambiar una contraseña o un rol, o al desactivar a alguien, se cierran sus sesiones abiertas.
 
+**Crear cuenta:** en la pantalla de entrada, «Crear cuenta» pide una cuenta nueva (nombre, usuario y contraseña). Queda **pendiente**: no puede entrar hasta que un comprador la aprueba en **Ajustes → Cuentas por aprobar** (como Almacén o Comprador) o la rechaza (se borra). Desde una misma PC se pueden pedir 5 cuentas por hora.
+
 **Desde la consola** (igual que antes):
 ```powershell
 npm run usuarios -- crear jackson comprador "Jackson"
@@ -172,7 +174,7 @@ npm run usuarios -- desactivar luis
 - **comprador**: puede hacer todo y administra los usuarios.
 - **almacen**: solo consulta y descarga Excel; no carga reportes, no cambia pedidos ni ajustes.
 
-En la consola, la contraseña se escribe y no se muestra. Mínimo 10 caracteres, con letras y números. La sesión dura 12 horas; por HTTPS la cookie lleva además `Secure`. Después de 8 intentos fallidos desde una misma PC, se bloquea 15 minutos.
+En la consola, la contraseña se escribe y no se muestra. Mínimo 10 caracteres, con letras y números. La sesión dura 12 horas; por HTTPS la cookie lleva además `Secure`. Después de 8 intentos fallidos con un mismo usuario desde una misma PC, esa PC no puede probar ese usuario por 15 minutos (y 30 fallos con cualquier usuario bloquean esa PC). Los demás siguen entrando, también por Tailscale (se usa la dirección real de cada persona). Los intentos se cuentan al momento, así que mandarlos todos a la vez no salta el límite. La respuesta es la misma, y tarda lo mismo, exista o no el usuario.
 
 ## Respaldos automáticos
 - La app guarda un respaldo al arrancar (si el último tiene más de un día) y otro todos los días a las 10 p. m., en `app\respaldos\`. Conserva los últimos 30.

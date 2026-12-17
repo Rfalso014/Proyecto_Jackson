@@ -22,7 +22,8 @@ import { DIR_RESPALDOS, iniciarRespaldos, listarRespaldos, respaldarAhora } from
 
 const aqui = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 5180);
-const HOST = process.env.HOST || '0.0.0.0';
+// sin HOST: «::» escucha por IPv6 e IPv4 a la vez (así «localhost», que Chrome y Edge abren por ::1, también funciona)
+const HOST = process.env.HOST || '::';
 const MAX_MB = 20;
 
 const db = await conectar();
@@ -136,8 +137,6 @@ app.post('/api/reportes/alimentar', async req => {
       const es = hojas.find(x => x.tipo)?.tipo;
       throw Object.assign(new Error(es ? `«${a.nombre}» no corresponde a ${NOMBRE_TIPO[tipo]}: es ${NOMBRE_TIPO[es]}.` : `«${a.nombre}» no corresponde a ${NOMBRE_TIPO[tipo]}: no es ningún reporte que la app conozca.`), { statusCode: 400 });
     }
-    if (tipo === 'existencia' && h.ep + h.otros > 0 && ((m === 'ep' && h.ep === 0) || (m === 'claro' && h.otros === 0)))
-      throw Object.assign(new Error(`La existencia «${a.nombre}» no corresponde a ${MODULOS[m]}: ${m === 'ep' ? 'no trae artículos «EP»' : 'solo trae artículos «EP» (Equipos propios)'}.`), { statusCode: 400 });
     return { nombre: a.nombre + (hojas.length > 1 ? ` (hoja ${h.hoja})` : ''), datos: h.datos };
   };
   const ventas = elegir('ventas'), existencia = elegir('existencia'), precios = elegir('precios');
@@ -175,7 +174,7 @@ app.post('/api/cargas', async req => {
   const hasta = /^\d{4}-\d{2}-\d{2}$/.test(campos.hasta || '') ? campos.hasta : null;
   let dias = Number(campos.dias);
   if (desde && hasta) dias = Math.round((Date.parse(hasta) - Date.parse(desde)) / 86400000) + 1;
-  if (!(dias > 0 && dias < 800)) throw Object.assign(new Error('Indica el período (desde / hasta) del reporte de ventas.'), { statusCode: 400 });
+  if (!(dias > 0 && dias <= 3700)) throw Object.assign(new Error('Indica el período (desde / hasta) del reporte de ventas.'), { statusCode: 400 });
   try {
     let revision: Record<string, boolean> | null = null;
     try { const r = JSON.parse(campos.revision || 'null'); if (r && typeof r === 'object') revision = Object.fromEntries(Object.entries(r).slice(0, 10).map(([k, v]) => [String(k).slice(0, 30), v === true])); } catch { revision = null; }
@@ -639,7 +638,12 @@ if (existsSync(web)) {
   app.setNotFoundHandler((req, rep) => req.url.startsWith('/api/') ? rep.code(404).send({ error: 'No existe' }) : rep.sendFile('index.html'));
 }
 
-await app.listen({ port: PORT, host: HOST });
+try { await app.listen({ port: PORT, host: HOST }); }
+catch (e) {
+  // una PC con IPv6 apagado: se escucha solo por IPv4, como antes
+  if (process.env.HOST || !/EAFNOSUPPORT|EADDRNOTAVAIL/.test(String((e as NodeJS.ErrnoException).code))) throw e;
+  await app.listen({ port: PORT, host: '0.0.0.0' });
+}
 if (process.env.RESPALDOS !== 'no') iniciarRespaldos(db, m => app.log.info(m));
 P.sembrarMemoria(db).catch(e => app.log.error(e));
 // papelera: lo que lleva más de 30 días se borra (al arrancar y una vez al día)

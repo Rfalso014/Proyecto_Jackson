@@ -27,6 +27,7 @@ beforeAll(async () => {
   app.setErrorHandler((e: Error & { statusCode?: number }, _req, rep) => rep.code(e.statusCode ?? 500).send({ error: e.message }));   // como index.ts
   const auth = registrarAuth(app, db);
   registrarRemoto(app, auth, { llamar, puertoApp: 5180, puertoBot: 5186 });
+  app.get('/api/registro', async () => ({ eventos: [] }));     // la ruta del Histórico (index.ts): tiene que seguir pidiendo sesión
   await app.ready();
 }, 60_000);
 afterAll(async () => { await app?.close(); await db?.cerrar(); });
@@ -110,6 +111,100 @@ describe('usuarios', () => {
   it('por HTTPS la cookie lleva Secure', async () => {
     const r = await pedir({ method: 'POST', url: '/api/login', payload: { usuario: 'maria', clave: 'Maria2026abcd' }, headers: { 'x-forwarded-proto': 'https' } });
     expect(String(r.headers['set-cookie'])).toMatch(/; Secure$/);
+  });
+});
+
+const login = (usuario: string, clave: string, headers: Record<string, string> = {}, remoteAddress?: string) =>
+  pedir({ method: 'POST', url: '/api/login', payload: { usuario, clave }, headers, remoteAddress });
+
+describe('entrar: límite de intentos', () => {
+  it('8 fallos bloquean ese usuario solo desde esa PC: los demás siguen entrando', async () => {
+    for (let i = 0; i < 8; i++) expect((await login('maria', 'mala-' + i, {}, '10.0.0.50')).statusCode).toBe(401);
+    expect((await login('maria', 'Maria2026abcd', {}, '10.0.0.50')).statusCode).toBe(429);   // ni con la buena, desde esa PC
+    expect((await login('maria', 'Maria2026abcd', {}, '10.0.0.60')).statusCode).toBe(200);   // la dueña desde su PC entra
+    expect((await login('jackson', 'Compras2026segura', {}, '10.0.0.50')).statusCode).toBe(200);   // otro usuario desde la misma PC, también
+  });
+
+  it('por Tailscale (todos llegan desde 127.0.0.1) una persona no bloquea a las demás', async () => {
+    const ts = (ip: string) => ({ host: 'pc.tailnet.ts.net', 'x-forwarded-for': ip, 'x-forwarded-proto': 'https' });
+    for (let i = 0; i < 8; i++) expect((await login('jackson', 'mala-' + i, ts('100.64.0.9'))).statusCode).toBe(401);
+    expect((await login('jackson', 'Compras2026segura', ts('100.64.0.9'))).statusCode).toBe(429);
+    expect((await login('jackson', 'Compras2026segura', ts('100.64.0.10'))).statusCode).toBe(200);
+    expect((await login('jackson', 'Compras2026segura')).statusCode).toBe(200);            // y en la propia PC
+  });
+
+  it('no se salta mandando muchos intentos a la vez', async () => {
+    const r = await Promise.all(Array.from({ length: 60 }, (_, i) => login('bodega', 'mala-' + i, {}, '10.0.0.70')));
+    expect(r.filter(x => x.statusCode === 401)).toHaveLength(8);
+    expect(r.filter(x => x.statusCode === 429)).toHaveLength(52);
+    expect((await login('bodega', 'Nueva2026abcd', {}, '10.0.0.70')).statusCode).toBe(429);
+  });
+
+  it('probar muchos usuarios desde una PC también tiene límite (30)', async () => {
+    for (let i = 0; i < 30; i++) expect((await login('nadie' + i, 'mala', {}, '10.0.0.80')).statusCode).toBe(401);
+    expect((await login('jackson', 'Compras2026segura', {}, '10.0.0.80')).statusCode).toBe(429);
+    expect((await login('jackson', 'Compras2026segura', {}, '10.0.0.81')).statusCode).toBe(200);
+  });
+
+  it('no dice qué usuarios existen: misma respuesta y tarda lo mismo', async () => {
+    const malo = await login('jackson', 'no-es-esta', {}, '10.0.1.1');
+    const noHay = await login('no-existe-nadie', 'no-es-esta', {}, '10.0.1.2');
+    expect(noHay.statusCode).toBe(malo.statusCode);
+    expect(noHay.body).toBe(malo.body);
+    const tiempo = async (usuario: string, ip: string) => { const t = performance.now(); await login(usuario, 'no-es-esta', {}, ip); return performance.now() - t; };
+    const mediana = (v: number[]) => v.sort((a, b) => a - b)[Math.floor(v.length / 2)];
+    const tExiste = mediana(await Promise.all([1, 2, 3, 4, 5].map(i => tiempo('jackson', '10.0.2.' + i))));
+    const tNoExiste = mediana(await Promise.all([1, 2, 3, 4, 5].map(i => tiempo('fantasma' + i, '10.0.3.' + i))));
+    expect(tNoExiste).toBeGreaterThan(tExiste * 0.4);       // antes: sin scrypt, ~50 veces más rápido
+  });
+});
+
+describe('crear cuenta desde la pantalla de entrada', () => {
+  const pedirCuenta = (usuario: string, clave = 'Pedida2026abcd', remoteAddress = '10.0.5.1') =>
+    pedir({ method: 'POST', url: '/api/crear-cuenta', payload: { usuario, nombre: 'Persona ' + usuario, clave }, remoteAddress });
+
+  it('queda pendiente: no entra hasta que un comprador la aprueba', async () => {
+    const r = await pedirCuenta('pedro');
+    expect(r.statusCode).toBe(200);
+    expect(r.json().mensaje).toMatch(/pendiente/);
+    const l = await login('pedro', 'Pedida2026abcd', {}, '10.0.5.2');
+    expect(l.statusCode).toBe(403);
+    expect(l.json().error).toMatch(/no está aprobada/);
+    expect((await login('pedro', 'otra-cosa1', {}, '10.0.5.2')).json().error).toBe('Usuario o contraseña incorrectos');   // sin la clave no se sabe nada
+    const lista = (await pedir({ method: 'GET', url: '/api/usuarios', cookie: comprador })).json() as { id: number; usuario: string; pendiente: boolean; activo: boolean; rol: string }[];
+    const p = lista.find(u => u.usuario === 'pedro')!;
+    expect(p).toMatchObject({ pendiente: true, activo: false, rol: 'almacen' });
+    expect((await pedir({ method: 'PUT', url: `/api/usuarios/${p.id}`, cookie: almacen, payload: { activo: true } })).statusCode).toBe(403);
+    expect((await pedir({ method: 'PUT', url: `/api/usuarios/${p.id}`, cookie: comprador, payload: { activo: true, rol: 'almacen' } })).statusCode).toBe(200);
+    expect((await login('pedro', 'Pedida2026abcd', {}, '10.0.5.2')).statusCode).toBe(200);
+  });
+
+  it('con un usuario que ya existe responde igual y no cambia nada', async () => {
+    const r = await pedirCuenta('jackson', 'Intruso2026abcd', '10.0.5.3');
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual((await pedirCuenta('ana', 'Pedida2026abcd', '10.0.5.3')).json());
+    expect((await login('jackson', 'Intruso2026abcd', {}, '10.0.5.4')).statusCode).toBe(401);
+    expect((await login('jackson', 'Compras2026segura', {}, '10.0.5.4')).statusCode).toBe(200);
+  });
+
+  it('rechazar borra la cuenta pedida; a los usuarios normales no', async () => {
+    const lista = (await pedir({ method: 'GET', url: '/api/usuarios', cookie: comprador })).json() as { id: number; usuario: string }[];
+    const ana = lista.find(u => u.usuario === 'ana')!, bodega = lista.find(u => u.usuario === 'bodega')!;
+    expect((await pedir({ method: 'DELETE', url: `/api/usuarios/${ana.id}`, cookie: comprador })).statusCode).toBe(200);
+    expect((await pedir({ method: 'DELETE', url: `/api/usuarios/${bodega.id}`, cookie: comprador })).statusCode).toBe(409);
+    expect(await db.q(`select 1 from usuarios where usuario = 'ana'`)).toHaveLength(0);
+  });
+
+  it('máximo 5 cuentas por hora desde una PC, y datos válidos', async () => {
+    expect((await pedirCuenta('con espacio', 'Pedida2026abcd', '10.0.6.1')).statusCode).toBe(400);
+    expect((await pedirCuenta('corta', 'corta1', '10.0.6.1')).statusCode).toBe(400);
+    for (let i = 0; i < 5; i++) expect((await pedirCuenta('spam' + i, 'Pedida2026abcd', '10.0.6.2')).statusCode).toBe(200);
+    expect((await pedirCuenta('spam5', 'Pedida2026abcd', '10.0.6.2')).statusCode).toBe(429);
+  });
+
+  it('el registro de eventos del Histórico sigue pidiendo sesión', async () => {
+    expect((await pedir({ method: 'GET', url: '/api/registro' })).statusCode).toBe(401);
+    expect((await pedir({ method: 'GET', url: '/api/registro', cookie: comprador })).statusCode).toBe(200);
   });
 });
 

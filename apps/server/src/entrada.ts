@@ -9,7 +9,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameS
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { leerReporte, moduloDeExistencia, parecido, tipoDeReporte, type Modulo } from '@baldera/core';
+import { leerReporte, parecido, tipoDeReporte, type Modulo } from '@baldera/core';
 import type { Db } from './db.ts';
 import * as D from './datos.ts';
 import * as P from './precios.ts';
@@ -106,10 +106,10 @@ function archivar(ruta: string, tipo: Tipo, modulo?: Modulo | null) {
 }
 
 /** De qué módulo es una existencia que llegó sin decirlo (p. ej. «ExportXls(5).xlsx», tal como sale del ERP).
+ *  No se mira si los artículos empiezan con «EP»: la existencia ya viene filtrada por módulo desde el ERP.
  *  1) Se compara con la última existencia cargada de cada módulo: si se parece mucho más a una, es de ese módulo.
- *     (La de Claro y la de Equipos propios traen los mismos artículos «EP»; por eso no basta con mirar los nombres.)
- *  2) Si todavía no hay con qué comparar: solo «EP» → Equipos propios; sin «EP» → Claro o Accesorios según en qué módulo
- *     ya se conocen sus artículos. Si no está claro, no se adivina. */
+ *  2) Si no: en qué módulo ya se conocen sus artículos (si casi todos están en uno solo).
+ *  Si no está claro, no se adivina. */
 async function moduloAdivinado(db: Db, datos: Uint8Array): Promise<{ modulo: Modulo | null; vacia: boolean; porque: string }> {
   let nueva: ReturnType<typeof leerReporte>;
   try { nueva = leerReporte(datos); } catch { return { modulo: null, vacia: false, porque: 'no se pudo leer.' }; }
@@ -125,20 +125,19 @@ async function moduloAdivinado(db: Db, datos: Uint8Array): Promise<{ modulo: Mod
   if (mejor && mejor.p >= 0.6 && mejor.p - (segunda?.p ?? 0) >= 0.15)
     return { modulo: mejor.modulo, vacia: false, porque: `se parece ${pct(mejor.p)} a la última de ${NOMBRE_MOD[mejor.modulo]}${segunda ? ` (y ${pct(segunda.p)} a la de ${NOMBRE_MOD[segunda.modulo]})` : ''}.` };
 
-  const g = moduloDeExistencia(datos);
-  if (g.ep && !g.otros) return { modulo: 'ep', vacia: false, porque: `todos sus artículos son «EP» (${g.ep}).` };
-  const dudas = notas.length ? `se parece casi igual a la última de ${notas.slice(0, 2).map(n => `${NOMBRE_MOD[n.modulo]} (${pct(n.p)})`).join(' y de ')}` : '';
-  if (g.ep) return { modulo: null, vacia: false, porque: `trae ${g.ep} artículos «EP» y ${g.otros} que no lo son, y así viene tanto la de Claro como la de Equipos propios${dudas ? `; además ${dudas}` : ''}.` };
-  // sin «EP»: Claro o Accesorios, según en qué módulo ya se conocen sus artículos
+  // según en qué módulo ya se conocen sus artículos
   const codigos = [...new Set(nueva.filas.map(f => f.codigo))];
-  const n = { claro: 0, acc: 0 };
-  for (const r of await db.q<{ modulo: string; n: number }>(
-    `select modulo, count(distinct codigo)::int as n from articulos where modulo in ('claro', 'acc') and codigo = any($1::text[]) group by modulo`, [codigos]))
-    if (r.modulo === 'claro' || r.modulo === 'acc') n[r.modulo] = r.n;
-  const conocidos = n.claro + n.acc;
-  const m = !conocidos ? null : n.claro >= conocidos * 0.8 ? 'claro' : n.acc >= conocidos * 0.8 ? 'acc' : null;
-  if (m) return { modulo: m, vacia: false, porque: `no trae «EP» y ${n[m]} de sus ${codigos.length} artículos ya estaban en ${NOMBRE_MOD[m]}.` };
-  return { modulo: null, vacia: false, porque: `no trae artículos «EP» y ${conocidos ? `sus artículos están tanto en Claro (${n.claro}) como en Accesorios (${n.acc})` : 'ninguno de sus artículos se ha cargado antes'}, así que puede ser de Claro o de Accesorios.` };
+  const n: Record<Modulo, number> = { claro: 0, ep: 0, acc: 0 };
+  for (const r of await db.q<{ modulo: Modulo; n: number }>(
+    `select modulo, count(distinct codigo)::int as n from articulos where codigo = any($1::text[]) group by modulo`, [codigos]))
+    if (r.modulo in n) n[r.modulo] = r.n;
+  const conocidos = n.claro + n.ep + n.acc;
+  const m = (Object.keys(n) as Modulo[]).find(k => conocidos && n[k] >= conocidos * 0.8) ?? null;
+  if (m) return { modulo: m, vacia: false, porque: `${n[m]} de sus ${codigos.length} artículos ya estaban en ${NOMBRE_MOD[m]}.` };
+  const parecidos = notas.length ? ` Se parece ${notas.slice(0, 2).map(x => `${pct(x.p)} a la última de ${NOMBRE_MOD[x.modulo]}`).join(' y ')}.` : '';
+  return { modulo: null, vacia: false, porque: (conocidos
+    ? `sus artículos están en varios módulos (${(Object.keys(n) as Modulo[]).filter(k => n[k]).map(k => `${NOMBRE_MOD[k]}: ${n[k]}`).join(', ')}).`
+    : 'no se parece a ninguna existencia cargada antes y ninguno de sus artículos se conoce todavía.') + parecidos };
 }
 
 /** Toma un archivo de la carpeta de entrada. */
@@ -151,9 +150,11 @@ async function procesarArchivo(db: Db, ruta: string) {
   if (meta.tipo && meta.tipo !== tipo) return aErrores(ruta, `Se esperaba «${NOMBRE_TIPO[meta.tipo]}» y el archivo es «${NOMBRE_TIPO[tipo]}». Revisa el reporte del bot.`, meta);
   if (tipo === 'precios') {
     try {
-      const r = await P.guardarListaErp(db, basename(ruta), datos, true);
+      // lo que se importa a mano desde la app se usa al momento; lo que llega solo (bot, carpeta) espera «Actualizar»
+      const aMano = meta.origen === 'web';
+      const r = await P.guardarListaErp(db, basename(ruta), datos, !aMano);
       archivar(ruta, 'precios');
-      registrar({ archivo: basename(ruta), fecha: hoyIso(), estado: 'ok', tipo, origen: meta.origen, mensaje: `Lista de precios lista para colocar: ${r.ep} de Equipos propios, ${r.claro} de Claro, ${r.acc} accesorios.` });
+      registrar({ archivo: basename(ruta), fecha: hoyIso(), estado: 'ok', tipo, origen: meta.origen, mensaje: `Lista de precios ${aMano ? 'actualizada' : 'lista para colocar'}: ${r.ep} de Equipos propios, ${r.claro} de Claro, ${r.acc} accesorios.` });
     } catch (e) { aErrores(ruta, (e as Error).message, { ...meta, tipo }); }
     return;
   }
@@ -199,14 +200,15 @@ async function juntarParejas(db: Db) {
       const r = await D.guardarCarga(db, { modulo, desde, hasta, dias,
         ventas: { nombre: v.archivo ?? basename(v.ruta), datos: new Uint8Array(readFileSync(v.ruta)) },
         existencia: { nombre: e.archivo ?? basename(e.ruta), datos: new Uint8Array(readFileSync(e.ruta)) }, revision: null,
-        colocada: false, origen: v.origen ?? e.origen ?? 'carpeta' });
+        // si una de las dos se importó a mano desde la app, se usa al momento (sin pulsar «Actualizar»)
+        colocada: v.origen === 'web' || e.origen === 'web', origen: v.origen ?? e.origen ?? 'carpeta' });
       // las generales se quedan para la existencia de los otros módulos; se archiva una copia
       if (general) { copyFileSync(v.ruta, join(PROCESADOS, `ventas_${modulo}_${hoyIso().slice(0, 10)}${extname(v.ruta).toLowerCase()}`)); writeFileSync(v.ruta + '.json', JSON.stringify({ ...v, usado: true }, null, 2)); }
       else archivar(v.ruta, 'ventas', modulo);
       archivar(e.ruta, 'existencia', modulo);
       // los dos .json de pendientes se borran al archivar
       registrar({ archivo: `${v.archivo} + ${e.archivo}`, fecha: hoyIso(), estado: 'ok', tipo: 'carga', modulo, origen: v.origen ?? e.origen,
-        mensaje: `${NOMBRE_MOD[modulo]} ${r.colocada ? 'cargado' : 'listo: pulsa «Actualizar» para usarlo'} (${desde} a ${hasta}, ${dias} días): ${r.resumen.articulos} artículos, ${r.resumen.totales.ventas} vendidas.` });
+        mensaje: `${NOMBRE_MOD[modulo]} ${r.colocada ? 'actualizado' : 'listo: pulsa «Actualizar» para usarlo'} (${desde} a ${hasta}, ${dias} días): ${r.resumen.articulos} artículos, ${r.resumen.totales.ventas} vendidas.` });
     } catch (err) {
       const msg = (err as Error).message;
       aErrores(v.ruta, `No se pudo cargar: ${msg}`, v); aErrores(e.ruta, `No se pudo cargar: ${msg}`, e);
