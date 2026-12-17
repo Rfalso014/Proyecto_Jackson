@@ -488,7 +488,8 @@ app.post('/api/entrada/subir', async req => {
   }
   if (!archivos.length) throw Object.assign(new Error('Elige uno o dos archivos de Excel.'), { statusCode: 400 });
   const fecha = (x?: string) => (x && /^\d{4}-\d{2}-\d{2}$/.test(x) ? x : null);
-  const r = await E.recibir(db, archivos, { modulo: campos.modulo ? modulo(campos.modulo) : null, desde: fecha(campos.desde), hasta: fecha(campos.hasta) });
+  const r = await E.recibir(db, archivos, { modulo: campos.modulo ? modulo(campos.modulo) : null,
+    moduloExistencia: campos.modulo_existencia ? modulo(campos.modulo_existencia) : null, desde: fecha(campos.desde), hasta: fecha(campos.hasta) });
   await D.registrar(db, 'entrada_subir', '', { archivos: archivos.map(a => a.nombre) }, req.usuario?.usuario);
   return r;
 });

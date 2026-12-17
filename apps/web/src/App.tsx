@@ -219,7 +219,7 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
       </div>
 
       {estado && g && <Ctx.Provider value={estado}><OverlayModelo key={g.id} g={g} onCerrar={() => setSel(null)} /></Ctx.Provider>}
-      <Suspense fallback={null}>{reportes && <VentanaReportes aviso={aviso} onCerrar={() => setReportes(false)} onGrabar={() => { setReportes(false); setPrimeros(true); }} onIrBot={() => { setReportes(false); setVista('archivos'); setSel(null); }} />}</Suspense>
+      <Suspense fallback={null}>{reportes && <VentanaReportes aviso={aviso} modulo={modulo} onCerrar={() => setReportes(false)} onGrabar={() => { setReportes(false); setPrimeros(true); }} onIrBot={() => { setReportes(false); setVista('archivos'); setSel(null); }} />}</Suspense>
       <Suspense fallback={null}>{primeros && <PrimerosPasos modulo={modulo} aviso={aviso} onCerrar={() => setPrimeros(false)} />}</Suspense>
       {estado && ventana === 'pedido' && <Ctx.Provider value={estado}><VentanaPedido onCerrar={() => setVentana(null)} onCorreo={pedirCorreo} excelUrl={excelUrl} /></Ctx.Provider>}
       {ventana === 'correo' && correo && (excelCorreo || excelUrl) && <VentanaCorreo correo={correo} excelUrl={(excelCorreo || excelUrl)!} onCerrar={() => setVentana(null)} onEnviado={excelCorreo ? undefined : cerrarPedido} aviso={aviso} />}

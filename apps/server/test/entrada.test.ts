@@ -122,3 +122,29 @@ describe('importar a mano desde la app: se usa al momento, sin pulsar «Actualiz
     expect(await db.q(`select 1 from cargas where modulo = 'acc' and not colocada`)).toHaveLength(0);
   });
 });
+
+describe('importar a mano: la existencia es del módulo en el que estás (aunque la base esté vacía)', () => {
+  it('con artículos que nunca se han visto, va al módulo elegido; no da error', async () => {
+    await E.recibir(db, [{ nombre: 'Existencia 17-12-26.xlsx', datos: existencia([['QQ1', 'NUNCA VISTO 1'], ['QQ2', 'NUNCA VISTO 2']]) }], { moduloExistencia: 'claro' });
+    // (si había ventas esperando se junta con ellas al momento: se mira lo que se anotó de este archivo)
+    expect(E.estado().ultimos.find(h => h.archivo === 'Existencia 17-12-26.xlsx')).toMatchObject({ estado: 'esperando', modulo: 'claro' });
+  });
+  it('si el nombre dice el módulo, manda el nombre', async () => {
+    await E.recibir(db, [{ nombre: 'existencia_acc 17-12.xlsx', datos: existencia([['QQ3', 'NUNCA VISTO 3']]) }], { moduloExistencia: 'claro' });
+    expect(E.estado().ultimos.find(h => h.archivo === 'existencia_acc 17-12.xlsx')).toMatchObject({ estado: 'esperando', modulo: 'acc' });
+  });
+});
+
+describe('importar a mano sin fechas: lee el archivo y listo', () => {
+  it('las ventas sin fechas se cargan con el período de la última carga (no dan error)', async () => {
+    const ventas = (() => {
+      const ws = XLSX.utils.aoa_to_sheet([['Artículo Cod.', 'Artículo', 'BCN GURABO', 'Total'], ['GAR152', 'ADAPTADOR USB-C 20W', 2, 2], ['Total', null, 0, 0]]);
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Sheet');
+      return new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer);
+    })();
+    await E.recibir(db, [{ nombre: 'Ventas sin fechas.xlsx', datos: ventas }, { nombre: 'Existencia sin fechas.xlsx', datos: existencia([['GAR152', 'ADAPTADOR USB-C 20W', 5]]) }], { moduloExistencia: 'acc' });
+    const carga = E.estado().ultimos.find(h => h.tipo === 'carga' && h.archivo.includes('Existencia sin fechas.xlsx'));
+    expect(carga?.estado).toBe('ok');
+    expect(carga?.mensaje).toMatch(/Accesorios actualizado \(\d{4}-\d{2}-\d{2} a \d{4}-\d{2}-\d{2}, \d+ días\)/);
+  });
+});

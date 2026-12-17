@@ -1,6 +1,6 @@
 import { useRef, useState, type DragEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { MODULOS } from '@baldera/core/tipos';
+import { MODULOS, type Modulo } from '@baldera/core/tipos';
 import { api, type HechoEntrada, type ReporteBot, type TipoBot } from '../api.ts';
 import { EnCurso } from './Archivos.tsx';
 import { hayNuevos, useNuevos } from './Nuevos.tsx';
@@ -25,7 +25,7 @@ function hace(s?: string) {
   return m < 1 ? 'ahora' : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} d`;
 }
 
-export function VentanaReportes({ aviso, onCerrar, onGrabar, onIrBot }: { aviso: Aviso; onCerrar: () => void; onGrabar: () => void; onIrBot: () => void }) {
+export function VentanaReportes({ aviso, modulo, onCerrar, onGrabar, onIrBot }: { aviso: Aviso; modulo: Modulo; onCerrar: () => void; onGrabar: () => void; onIrBot: () => void }) {
   const [sec, setSec] = useState<Seccion>(() => (localStorage.getItem('reportesSeccion') as Seccion) || 'bot');
   const elegir = (s: Seccion) => { setSec(s); localStorage.setItem('reportesSeccion', s); };
   const SECCIONES: [Seccion, string, string][] = [['bot', 'bot', 'Descargar con el bot'], ['mano', 'upload', 'Importar a mano']];
@@ -39,7 +39,7 @@ export function VentanaReportes({ aviso, onCerrar, onGrabar, onIrBot }: { aviso:
         </div>
       </div>
       <div id={`sec-${sec}`} role="tabpanel" className="p-6 pt-4">
-        {sec === 'bot' ? <ConBot aviso={aviso} onGrabar={onGrabar} onIrBot={onIrBot} /> : <AMano aviso={aviso} />}
+        {sec === 'bot' ? <ConBot aviso={aviso} onGrabar={onGrabar} onIrBot={onIrBot} /> : <AMano aviso={aviso} modulo={modulo} />}
       </div>
     </Ventana>
   );
@@ -120,18 +120,17 @@ function Fila({ r, ultima, ocupado, enCurso, descargar }: { r: ReporteBot; ultim
 }
 
 /* ---------- importar a mano ---------- */
-function AMano({ aviso }: { aviso: Aviso }) {
+function AMano({ aviso, modulo }: { aviso: Aviso; modulo: Modulo }) {
   const qc = useQueryClient();
   const qB = useQuery({ queryKey: ['bot'], queryFn: api.botEstado, refetchInterval: 10000 });
   const qE = useQuery({ queryKey: ['entrada'], queryFn: api.entrada, refetchInterval: 5000 });
-  const mesesBot = qB.data?.reportes.find(r => r.tipo === 'ventas')?.periodo_rel?.meses;
-  // undefined = todavía no lo tocaste (se muestra el que guardaste en el bot); null = lo dejaste vacío
-  const [meses, setMeses] = useState<number | null | undefined>(undefined);
-  const m = meses === undefined ? mesesBot ?? null : meses;
+  // las fechas de las ventas no se preguntan: se usa la regla guardada en el bot (si no hay, el servidor usa la de la última carga)
+  const m = qB.data?.reportes.find(r => r.tipo === 'ventas')?.periodo_rel?.meses ?? null;
   const [archivos, setArchivos] = useState<File[]>([]);
   const [sobre, setSobre] = useState(false);
   const [enviando, setEnviando] = useState(false);
   const [desdeEnvio, setDesdeEnvio] = useState<string | null>(null);
+  const [modExist, setModExist] = useState<Modulo>(modulo);
   const input = useRef<HTMLInputElement>(null);
 
   const hoy = new Date(), ini = m ? new Date(hoy.getFullYear(), hoy.getMonth() - (m - 1), 1) : null;
@@ -152,6 +151,7 @@ function AMano({ aviso }: { aviso: Aviso }) {
     const inicio = new Date().toISOString();
     const fd = new FormData();
     if (ini) { fd.append('desde', iso(ini)); fd.append('hasta', iso(hoy)); }   // el período solo lo usan las ventas
+    fd.append('modulo_existencia', modExist);   // la existencia es del módulo elegido (si su nombre no dice otro)
     archivos.forEach(f => fd.append('archivo', f, f.name));
     try {
       await api.subirEntrada(fd);
@@ -161,8 +161,17 @@ function AMano({ aviso }: { aviso: Aviso }) {
     finally { setEnviando(false); if (input.current) input.current.value = ''; }
   };
 
-  const resultado: HechoEntrada[] = desdeEnvio ? (qE.data?.ultimos ?? []).filter(h => h.fecha >= desdeEnvio) : [];
-  const hayVentas = archivos.some(f => /venta|factur/i.test(f.name)) || !archivos.length;
+  const todos: HechoEntrada[] = desdeEnvio ? (qE.data?.ultimos ?? []).filter(h => h.fecha >= desdeEnvio) : [];
+  // lo que quedó «esperando» y ya se juntó en una carga no se muestra: confunde
+  // archivo por archivo: lo que quedó esperando y ya se cargó se muestra con el resultado de la carga
+  const cargas = todos.filter(h => h.tipo === 'carga');
+  const resultado = todos.filter(h => h.tipo !== 'carga').map(h => {
+    const usada = cargas.filter(c => c.archivo.split(' + ').includes(h.archivo));
+    if (h.estado !== 'esperando' || !usada.length) return h;
+    if (h.tipo === 'existencia') return { ...h, estado: 'ok' as const, mensaje: usada[0].mensaje };
+    const per = usada[0].mensaje.match(/\(([^)]*días)\)/)?.[1];
+    return { ...h, estado: 'ok' as const, mensaje: `Ventas cargadas en ${usada.map(c => MODULOS[c.modulo as Modulo] ?? c.modulo).join(', ')}${per ? ` (${per})` : ''}.` };
+  });
 
   return (
     <div className="space-y-4">
@@ -182,12 +191,12 @@ function AMano({ aviso }: { aviso: Aviso }) {
           <button className="btn btn-ghost btn-xs btn-circle" onClick={() => setArchivos(a => a.filter((_, i) => i !== k))} aria-label={`Quitar ${f.name}`}><Ico n="x" className="w-3.5 h-3.5" /></button>
         </li>))}</ul>}
 
-      {hayVentas && <div className="rounded-box border border-base-300 p-3 flex items-center gap-3 flex-wrap text-sm">
-        <span className="font-medium">Si traes las ventas: ¿cuántos «Meses» elegiste en el ERP?</span>
-        <input type="number" min={1} max={120} placeholder="?" className="input input-sm w-20 num" value={m ?? ''} onChange={e => setMeses(e.target.value ? Math.max(1, Math.min(120, Math.round(Number(e.target.value)) || 1)) : null)} aria-label="Meses que elegiste en el ERP" />
-        {ini ? <span className="text-xs opacity-70">Desde <b>{corta(iso(ini))}</b> Hasta <b>{corta(iso(hoy))}</b></span>
-          : <span className="text-xs text-warning">Escríbelos: sin ellos las ventas no se cargan.</span>}
-      </div>}
+      <div className="rounded-box border border-base-300 p-3 flex items-center gap-3 flex-wrap text-sm">
+        <span className="font-medium">La existencia es de</span>
+        <div className="join" role="radiogroup" aria-label="Módulo de la existencia">{(Object.keys(MODULOS) as Modulo[]).map(k =>
+          <button key={k} role="radio" aria-checked={modExist === k} className={`btn btn-sm join-item ${modExist === k ? 'btn-primary' : ''}`} onClick={() => setModExist(k)}>{MODULOS[k]}</button>)}</div>
+        <span className="text-xs opacity-70">Si el nombre del Excel dice otro módulo (_claro, _ep, _acc), manda el nombre.</span>
+      </div>
 
       <div className="flex items-center gap-3">
         <span className="text-xs opacity-60 truncate" title={qE.data?.ruta}>{qE.data ? <>También puedes dejarlos en la carpeta <code className="bg-base-200 rounded px-1">{qE.data.ruta}</code></> : null}</span>

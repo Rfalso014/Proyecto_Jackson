@@ -515,7 +515,7 @@ function Historial({ descargas }: { descargas: DescargaBot[] }) {
 
 /* ---------- carpeta de descargas: discreta, y se puede elegir dónde se guardan las hojas que baja ---------- */
 function Entrada({ E }: { E: EstadoEntrada }) {
-  const { aviso } = useEstado();
+  const { aviso, modulo } = useEstado();
   const qc = useQueryClient();
   const [elegir, setElegir] = useState(false);
   const [eligiendo, setEligiendo] = useState(false);
@@ -535,7 +535,9 @@ function Entrada({ E }: { E: EstadoEntrada }) {
   const subir = async (files: FileList | null) => {
     if (!files?.length) return;
     const fd = new FormData(); [...files].slice(0, 2).forEach(f => fd.append('archivo', f, f.name));
-    try { await api.subirEntrada(fd); await qc.invalidateQueries(); }   // lo importado a mano ya está en uso catch (e) { aviso((e as Error).message, 'error'); }
+    fd.append('modulo_existencia', modulo);   // la existencia es del módulo en el que estás
+    // lo importado a mano ya está en uso: se refresca todo
+    try { await api.subirEntrada(fd); await qc.invalidateQueries(); } catch (e) { aviso((e as Error).message, 'error'); }
     finally { if (input.current) input.current.value = ''; }
   };
   return (

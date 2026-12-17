@@ -57,7 +57,7 @@ const QUIETO_MS = 3000;            // un archivo se toma cuando lleva 3 s sin ca
 const SIN_PAREJA_H = 48;           // ventas o existencia que esperan su pareja más de 48 h van a errores
 
 type Tipo = 'ventas' | 'existencia' | 'precios';
-interface Meta { tipo?: Tipo | null; modulo?: Modulo | null; desde?: string | null; hasta?: string | null; reporte?: string; origen?: string; recibido?: string; archivo?: string }
+interface Meta { tipo?: Tipo | null; modulo?: Modulo | null; /** desde la app: el módulo en el que estabas al importar (para la existencia sin módulo en el nombre) */ moduloExistencia?: Modulo | null; desde?: string | null; hasta?: string | null; reporte?: string; origen?: string; recibido?: string; archivo?: string }
 export interface Hecho { archivo: string; fecha: string; estado: 'ok' | 'error' | 'esperando'; mensaje: string; tipo?: string | null; modulo?: string | null; origen?: string }
 
 const NOMBRE_TIPO: Record<Tipo, string> = { ventas: 'Ventas', existencia: 'Existencia', precios: 'Lista de precios' };
@@ -161,6 +161,8 @@ async function procesarArchivo(db: Db, ruta: string) {
   // la existencia es de un módulo; las ventas (la facturación) se sacan una sola vez y sirven para todos.
   // Si no lo dice el nombre (p. ej. «ExportXls(3).xlsx», tal como sale del ERP), se mira qué artículos trae.
   let nota = '';
+  // importada desde la app: es del módulo en el que estabas (no depende de lo que haya guardado en la base)
+  if (!meta.modulo && tipo === 'existencia' && meta.moduloExistencia) meta.modulo = meta.moduloExistencia;
   if (!meta.modulo && tipo === 'existencia') {
     const g = await moduloAdivinado(db, datos);
     if (g.vacia) return aErrores(ruta, 'Esta existencia está vacía: solo trae los títulos, ningún artículo. Vuelve a sacarla del ERP y revisa los filtros (Marca, Proveedor, Estado, Origen…).', { ...meta, tipo });
@@ -240,10 +242,17 @@ export async function procesar(db: Db) {
 }
 
 /** Archivos subidos desde la web (arrastrados a «Carpeta de entrada»): se dejan en la carpeta y se procesan al momento. */
-export async function recibir(db: Db, archivos: { nombre: string; datos: Uint8Array }[], extra: { modulo?: Modulo | null; desde?: string | null; hasta?: string | null }) {
+export async function recibir(db: Db, archivos: { nombre: string; datos: Uint8Array }[], extra: { modulo?: Modulo | null; moduloExistencia?: Modulo | null; desde?: string | null; hasta?: string | null }) {
   asegurar();
   for (let n = 0; corriendo && n < 300; n++) await new Promise(r => setTimeout(r, 100));
   corriendo = true;
+  // las ventas del ERP no traen las fechas y en la app no se preguntan: si no llegan, se usa lo mismo que la última carga
+  // (tantos días como ella, hasta hoy) y, si todavía no hay ninguna, los últimos 3 meses como el ERP («Meses» = 3)
+  if (!extra.desde || !extra.hasta) {
+    const [u] = await db.q<{ dias: number }>('select dias from cargas where colocada and dias > 0 order by creado desc limit 1');
+    const p = u ? periodoRelativo({ dias: u.dias, hasta: 'hoy' }, new Date()) : periodoRelativo({ meses: 3 }, new Date());
+    extra = { ...extra, desde: p.desde, hasta: p.hasta };
+  }
   try {
     for (const a of archivos) {
       const limpio = basename(a.nombre).replace(/[^\p{L}\p{N} ._()-]/gu, '_').slice(-120) || 'archivo.xlsx';
@@ -251,6 +260,7 @@ export async function recibir(db: Db, archivos: { nombre: string; datos: Uint8Ar
       const ruta = libre(join(ENTRADA, limpio));
       const meta: Meta = { origen: 'web' };
       if (extra.modulo) meta.modulo = extra.modulo;
+      if (extra.moduloExistencia) meta.moduloExistencia = extra.moduloExistencia;
       if (extra.desde && extra.hasta) { meta.desde = extra.desde; meta.hasta = extra.hasta; }
       writeFileSync(ruta + '.json', JSON.stringify(meta, null, 2));
       writeFileSync(ruta, a.datos);
