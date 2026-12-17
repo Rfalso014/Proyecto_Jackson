@@ -17,6 +17,7 @@ import * as H from './habitos.ts';
 import * as WA from './whatsapp.ts';
 import { registrarAuth } from './auth.ts';
 import { registrarLuis } from './luis.ts';
+import { registrarRemoto } from './remoto.ts';
 import { DIR_RESPALDOS, iniciarRespaldos, listarRespaldos, respaldarAhora } from './respaldos.ts';
 
 const aqui = dirname(fileURLToPath(import.meta.url));
@@ -54,7 +55,7 @@ app.addHook('onRequest', async (req, rep) => {
 // un cuerpo «null» se toma como vacío: así cada ruta responde con su mensaje (400) y no con «Error interno»
 app.addHook('preValidation', async req => { if (req.body === null) req.body = {}; });
 
-registrarAuth(app, db);
+const auth = registrarAuth(app, db);
 
 app.setErrorHandler((err: Error & { statusCode?: number }, _req, rep) => {
   const code = err.statusCode && err.statusCode < 500 ? err.statusCode : 500;
@@ -390,6 +391,8 @@ app.get('/api/historico/quiebres', async req => D.historicoQuiebres(db, modulo((
 const idDe = (req: { params: unknown }) => { const n = Number((req.params as { id: string }).id); if (!Number.isInteger(n)) throw Object.assign(new Error('Id inválido'), { statusCode: 400 }); return n; };
 
 /* ---- bot del ERP y carpeta vigilada (como en el sistema de Luis) ---- */
+// Grabar reportes desde cualquier PC (/grabar-remoto): solo comprador, por HTTPS o en esta PC, una grabación a la vez.
+registrarRemoto(app, auth, { llamar: B.llamar, puertoApp: PORT, puertoBot: B.PUERTO, registrar: (tipo, usuario, detalle) => D.registrar(db, tipo, '', detalle, usuario) });
 const ACCIONES_BOT = new Set(['grabar', 'terminar', 'ejecutar', 'pausar', 'continuar', 'cancelar', 'acceso', 'config', 'probar']);
 app.get('/api/bot/estado', async (_req, rep) => {
   if (!B.disponible()) return { disponible: false, motivo: B.motivoNoDisponible(), reportes: [], descargas: [] };

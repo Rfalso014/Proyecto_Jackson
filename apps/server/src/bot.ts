@@ -10,7 +10,7 @@ import { DATOS, ENTRADA } from './entrada.ts';
 const aqui = dirname(fileURLToPath(import.meta.url));
 const CARPETA_BOT = join(aqui, '../../../bot');
 const PYTHON = process.platform === 'win32' ? join(CARPETA_BOT, '.venv', 'Scripts', 'python.exe') : join(CARPETA_BOT, '.venv', 'bin', 'python');
-const PUERTO = Number(process.env.BOT_PUERTO || 5186);
+export const PUERTO = Number(process.env.BOT_PUERTO || 5186);
 const DATOS_BOT = process.env.BOT_DATOS || join(DATOS, 'bot');
 
 let hijo: ChildProcess | null = null;

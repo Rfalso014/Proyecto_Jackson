@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grabar reporte del ERP · Asistente de Compras</title>
+<style nonce="__NONCE__">
+  :root { --fondo:#f4f6fb; --caja:#fff; --borde:#d6dbe6; --texto:#0f172a; --suave:#475569; --prim:#1d4ed8; --prim2:#1e40af; --error:#b91c1c; --ok:#15803d; --aviso:#b45309; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, "Segoe UI", sans-serif; background:var(--fondo); color:var(--texto); }
+  h1 { font-size:1.35rem; margin:0 0 .25rem; } h2 { font-size:1rem; margin:0 0 .5rem; }
+  a { color:var(--prim); }
+  .caja { background:var(--caja); border:1px solid var(--borde); border-radius:14px; padding:1.25rem; max-width:640px; margin:2rem auto; }
+  .sub { color:var(--suave); font-size:.9rem; margin:0 0 1rem; }
+  label { display:block; font-weight:600; font-size:.9rem; margin:.75rem 0 .25rem; }
+  input, select { font:inherit; width:100%; padding:.5rem .6rem; border:1px solid var(--borde); border-radius:8px; background:#fff; color:var(--texto); }
+  .fila { display:flex; gap:.75rem; } .fila > div { flex:1; }
+  button { font:inherit; cursor:pointer; border-radius:8px; border:1px solid var(--borde); background:#fff; padding:.45rem .8rem; color:var(--texto); }
+  button:hover { background:#eef2ff; } button:focus-visible, input:focus-visible, select:focus-visible { outline:3px solid #93c5fd; outline-offset:1px; }
+  button.prim { background:var(--prim); border-color:var(--prim); color:#fff; font-weight:600; } button.prim:hover { background:var(--prim2); }
+  button.peligro { color:var(--error); border-color:#fca5a5; }
+  button:disabled { opacity:.55; cursor:not-allowed; }
+  .error { color:var(--error); } .ok { color:var(--ok); } .avisot { color:var(--aviso); }
+  .nota { font-size:.85rem; color:var(--suave); }
+  #grabacion { display:none; height:100vh; grid-template-columns: 1fr 320px; grid-template-rows: auto 1fr; }
+  #grabacion.visible { display:grid; }
+  .barra { grid-column:1 / 3; display:flex; align-items:center; gap:.5rem; padding:.5rem .75rem; background:#fff; border-bottom:1px solid var(--borde); flex-wrap:wrap; }
+  .barra .titulo { font-weight:700; margin-right:.5rem; }
+  .pestanas { display:flex; gap:.25rem; flex-wrap:wrap; }
+  .pestanas button { max-width:220px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:.85rem; padding:.25rem .6rem; }
+  .pestanas button[aria-pressed="true"] { background:#dbeafe; border-color:var(--prim); font-weight:600; }
+  .derecha { margin-left:auto; display:flex; gap:.5rem; }
+  .escena { position:relative; overflow:auto; padding:.75rem; display:flex; justify-content:center; align-items:flex-start; background:#e2e8f0; }
+  .marco { position:relative; width:100%; max-width:1366px; }
+  #pantalla { display:block; width:100%; height:auto; background:#cbd5e1; border-radius:6px; box-shadow:0 2px 12px rgba(0,0,0,.15); cursor:default; user-select:none; -webkit-user-drag:none; }
+  #pantalla.foco { outline:3px solid var(--prim); }
+  #teclado { position:absolute; left:0; top:0; width:1px; height:1px; opacity:0; border:0; padding:0; resize:none; }
+  .esperando { position:absolute; inset:0; display:grid; place-items:center; color:var(--suave); }
+  #corte { display:none; position:fixed; top:.75rem; left:50%; transform:translateX(-50%); background:#fef3c7; border:1px solid #f59e0b; border-radius:10px; padding:.5rem 1rem; z-index:20; box-shadow:0 4px 16px rgba(0,0,0,.15); }
+  #corte.visible { display:flex; gap:.75rem; align-items:center; }
+  aside { background:#fff; border-left:1px solid var(--borde); overflow:auto; padding:.75rem; }
+  aside h2 { margin-top:.75rem; }
+  ol#pasos { padding-left:1.4rem; margin:0; font-size:.88rem; } ol#pasos li.desact { color:var(--suave); text-decoration:line-through; }
+  #lineas { font-size:.8rem; color:var(--suave); margin:0; padding-left:1rem; }
+  #descarga { font-size:.88rem; }
+  #velo { display:none; position:fixed; inset:0; background:rgba(15,23,42,.45); z-index:30; align-items:center; justify-content:center; }
+  #velo.visible { display:flex; }
+  #eleccion { background:#fff; border-radius:14px; padding:1rem; width:min(420px, 92vw); max-height:80vh; display:flex; flex-direction:column; gap:.5rem; }
+  #opciones { overflow:auto; display:flex; flex-direction:column; gap:.2rem; }
+  #opciones button { text-align:left; } #opciones button[aria-current="true"] { background:#dbeafe; font-weight:600; }
+  #opciones .grupo { font-size:.78rem; color:var(--suave); margin-top:.35rem; font-weight:700; }
+  #resultado { display:none; } #resultado.visible { display:block; }
+  .oculto { display:none !important; }
+  .volver { margin-left:.75rem; }
+</style>
+</head>
+<body>
+<!--inicio-app-->
+<main id="inicio" class="caja">
+  <h1>Grabar reporte del ERP</h1>
+  <p class="sub">El navegador del bot se abre en la PC del servidor y lo manejas desde aquí. Haz en la imagen lo mismo que haces para sacar el reporte y pulsa «Exportar» para que baje el Excel. Al final, «Terminar y guardar».</p>
+  <form id="formulario" autocomplete="off">
+    <label for="existente">¿Volver a grabar uno que ya existe?</label>
+    <select id="existente"><option value="">No, es un reporte nuevo</option></select>
+    <label for="url">Dirección del ERP donde empieza el reporte</label>
+    <input id="url" type="url" placeholder="https://…" required>
+    <label for="nombre">Nombre</label>
+    <input id="nombre" maxlength="80" placeholder="Si lo dejas vacío, se le pone el nombre de lo que baje">
+    <div class="fila">
+      <div><label for="tipo">Tipo</label>
+        <select id="tipo"><option value="">Lo que baje</option><option value="ventas">Ventas</option><option value="existencia">Existencia</option><option value="precios">Lista de precios</option></select></div>
+      <div><label for="modulo">Módulo</label>
+        <select id="modulo"><option value="">—</option><option value="claro">Claro</option><option value="ep">Equipos propios</option><option value="acc">Accesorios</option></select></div>
+    </div>
+    <p id="errorForm" class="error" role="alert"></p>
+    <button class="prim" id="empezar" type="submit">Abrir el navegador del bot y grabar</button>
+    <a href="/" class="nota volver">Volver a la app</a>
+  </form>
+  <section id="resultado" aria-live="polite">
+    <h2>Resultado</h2>
+    <p id="resultadoTexto"></p>
+    <button id="otra" class="prim" type="button">Grabar otro</button>
+  </section>
+</main>
+
+<div id="grabacion" aria-label="Grabación del reporte">
+  <div class="barra">
+    <span class="titulo" id="titulo">Grabando…</span>
+    <div class="pestanas" id="pestanas" role="group" aria-label="Pestañas del navegador del bot"></div>
+    <button type="button" id="atras" title="Página anterior">← Atrás</button>
+    <button type="button" id="recargar" title="Volver a cargar la página">Recargar</button>
+    <div class="derecha">
+      <button type="button" class="prim" id="terminar">Terminar y guardar</button>
+      <button type="button" class="peligro" id="cancelar">Cancelar</button>
+    </div>
+  </div>
+  <div class="escena" id="escena">
+    <div class="marco">
+      <img id="pantalla" alt="Navegador del bot (en vivo). Pulsa aquí para manejarlo con el ratón y el teclado." tabindex="-1" draggable="false">
+      <textarea id="teclado" aria-label="Teclado para el navegador del bot" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      <div class="esperando" id="esperando">Abriendo el navegador del bot…</div>
+    </div>
+  </div>
+  <aside>
+    <p class="nota">Pulsa en la imagen para escribir en ella. Las listas desplegables y los calendarios se eligen en una ventanita aquí.</p>
+    <p id="avisoRemoto" class="avisot" role="status"></p>
+    <h2>Pasos grabados</h2>
+    <ol id="pasos"></ol>
+    <h2>Archivo descargado</h2>
+    <div id="descarga" class="nota">Todavía nada. En el ERP pulsa Exportar / Descargar Excel.</div>
+    <h2>Mensajes</h2>
+    <ul id="lineas"></ul>
+  </aside>
+</div>
+
+<div id="corte" role="alert"><span id="corteTexto">Se cortó la conexión con el servidor. Reintentando…</span><button type="button" id="reconectar">Volver a conectar</button></div>
+
+<div id="velo"><div id="eleccion" role="dialog" aria-modal="true" aria-labelledby="eleccionTitulo">
+  <h2 id="eleccionTitulo">Elige una opción</h2>
+  <input id="filtro" type="search" placeholder="Buscar…" aria-label="Buscar en la lista">
+  <div id="opciones"></div>
+  <div id="fechaCaja" class="oculto"><input id="fecha" aria-label="Fecha"><p class="nota">También puedes cerrar esto y escribir los números con el teclado.</p><button type="button" class="prim" id="ponerFecha">Poner</button></div>
+  <button type="button" id="cerrarEleccion">Cerrar</button>
+</div></div>
+
+<script nonce="__NONCE__">
+'use strict';
+const $ = (id) => document.getElementById(id);
+const H = { 'x-asistente': '1', 'content-type': 'application/json' };
+async function api(metodo, ruta, cuerpo) {
+  const r = await fetch(ruta, { method: metodo, headers: H, credentials: 'same-origin', body: cuerpo === undefined ? undefined : JSON.stringify(cuerpo) });
+  let d = null; try { d = await r.json(); } catch (e) { /* sin cuerpo */ }
+  if (!r.ok) { const err = new Error((d && d.error) || ('Error ' + r.status)); err.status = r.status; throw err; }
+  return d;
+}
+
+/* ---------- inicio: formulario y reportes existentes ---------- */
+let reportes = [];
+async function cargarReportes() {
+  try {
+    const d = await api('GET', '/api/bot/remoto/reportes');
+    reportes = d.reportes || [];
+    const sel = $('existente');
+    sel.length = 1;
+    for (const r of reportes) { const o = document.createElement('option'); o.value = r.id; o.textContent = r.nombre; sel.appendChild(o); }
+  } catch (e) { $('errorForm').textContent = e.message; }
+}
+$('existente').addEventListener('change', () => {
+  const r = reportes.find(x => String(x.id) === $('existente').value);
+  $('url').value = r ? r.url : ''; $('nombre').value = r ? r.nombre : '';
+  $('tipo').value = r && r.tipo ? r.tipo : ''; $('modulo').value = r && r.modulo ? r.modulo : '';
+});
+$('formulario').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('errorForm').textContent = ''; $('empezar').disabled = true;
+  try {
+    const id = Number($('existente').value) || undefined;
+    await api('POST', '/api/bot/remoto/empezar', { url: $('url').value, nombre: $('nombre').value, tipo: $('tipo').value || undefined, modulo: $('modulo').value || undefined, id });
+    abrirGrabacion();
+  } catch (err) { $('errorForm').textContent = err.message; }
+  finally { $('empezar').disabled = false; }
+});
+$('otra').addEventListener('click', () => { $('resultado').classList.remove('visible'); $('formulario').classList.remove('oculto'); cargarReportes(); });
+
+/* ---------- grabación: imagen en vivo ---------- */
+let fuente = null, tam = { ancho: 1366, alto: 850 }, grabando = false, ultimoN = 0;
+function abrirGrabacion() {
+  grabando = true;
+  $('inicio').classList.add('oculto');
+  $('grabacion').classList.add('visible');
+  conectarImagen();
+  sondear();
+}
+function conectarImagen() {
+  if (fuente) fuente.close();
+  fuente = new EventSource('/api/bot/remoto/imagen');
+  fuente.addEventListener('cuadro', (ev) => {
+    const d = JSON.parse(ev.data);
+    if (d.n <= ultimoN && ultimoN - d.n < 1000) return;
+    ultimoN = d.n; tam = { ancho: d.ancho || 1366, alto: d.alto || 850 };
+    $('pantalla').src = 'data:image/jpeg;base64,' + d.img;
+    $('esperando').classList.add('oculto');
+    corte(false);
+  });
+  fuente.addEventListener('fin', () => { fuente.close(); fuente = null; });
+  fuente.onopen = () => corte(false);
+  fuente.onerror = () => { if (!grabando) return; corte(true, fuente.readyState === EventSource.CLOSED); };
+}
+function corte(si, cerrado) {
+  $('corte').classList.toggle('visible', !!si);
+  $('corteTexto').textContent = cerrado ? 'Se perdió la conexión con la grabación.' : 'Se cortó la conexión con el servidor. Reintentando…';
+}
+$('reconectar').addEventListener('click', () => { corte(false); ultimoN = 0; revisarAlEntrar(); });
+
+/* ---------- estado (pasos, pestañas, descarga, fin) cada segundo ---------- */
+let temporizador = null, eleccionVista = null;
+async function sondear() {
+  clearTimeout(temporizador);
+  if (!grabando) return;
+  try {
+    const e = await api('GET', '/api/bot/remoto/estado');
+    pintar(e);
+    if (e.mia && e.modo === 'grabando' && e.ocupado === false && e.fin) { terminarVista(e); return; }
+    if (!fuente || fuente.readyState === EventSource.CLOSED) { if (e.ocupado && e.remoto) conectarImagen(); }
+  } catch (err) {
+    corte(true, err.status === 403 || err.status === 401);
+    if (err.status === 401 || err.status === 403) { $('corteTexto').textContent = err.message; }
+  }
+  temporizador = setTimeout(sondear, 1000);
+}
+const texto = (el, t) => { if (el.textContent !== t) el.textContent = t; };
+function pintar(e) {
+  texto($('titulo'), 'Grabando: ' + (e.reporte || 'reporte nuevo'));
+  const lista = $('pasos'); const pasos = e.pasos || [];
+  const html = pasos.map(p => (p.desactivado ? '1' : '0') + p.texto).join('\n');
+  if (lista.dataset.v !== html) {
+    lista.dataset.v = html; lista.replaceChildren(...pasos.map(p => { const li = document.createElement('li'); li.textContent = p.texto; if (p.desactivado) li.className = 'desact'; return li; }));
+  }
+  const d = e.descarga;
+  texto($('descarga'), d ? (d.archivo + ' · ' + d.texto + (d.problema ? ' · Ojo: ' + d.problema : '')) : 'Todavía nada. En el ERP pulsa Exportar / Descargar Excel.');
+  $('descarga').className = d ? (d.problema ? 'error' : 'ok') : 'nota';
+  const lin = (e.lineas || []).slice(-6);
+  const lv = lin.join('\n');
+  if ($('lineas').dataset.v !== lv) { $('lineas').dataset.v = lv; $('lineas').replaceChildren(...lin.map(t => { const li = document.createElement('li'); li.textContent = t; return li; })); }
+  const r = e.remoto;
+  texto($('avisoRemoto'), (r && r.aviso) || '');
+  const pes = (r && r.pestanas) || [];
+  const pv = pes.map(p => p.indice + '|' + p.titulo).join('\n') + '#' + (r ? r.activa : '');
+  if ($('pestanas').dataset.v !== pv) {
+    $('pestanas').dataset.v = pv;
+    $('pestanas').replaceChildren(...(pes.length > 1 ? pes : []).map(p => {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = p.titulo || p.url || ('Pestaña ' + (p.indice + 1)); b.title = p.url;
+      b.setAttribute('aria-pressed', String(p.indice === r.activa)); b.addEventListener('click', () => accion({ tipo: 'pestana', indice: p.indice }));
+      return b;
+    }));
+  }
+  const el = r && r.eleccion;
+  const clave = el ? el.tipo + el.id : null;
+  if (clave !== eleccionVista) { eleccionVista = clave; mostrarEleccion(el); }
+}
+function terminarVista(e) {
+  grabando = false; clearTimeout(temporizador);
+  if (fuente) { fuente.close(); fuente = null; }
+  corte(false); mostrarEleccion(null);
+  $('grabacion').classList.remove('visible');
+  $('inicio').classList.remove('oculto');
+  $('formulario').classList.add('oculto');
+  $('resultado').classList.add('visible');
+  $('resultadoTexto').textContent = e.mensaje || 'La grabación terminó.';
+  $('resultadoTexto').className = e.resultado === 'ok' ? 'ok' : e.resultado === 'error' ? 'error' : 'avisot';
+  $('pantalla').removeAttribute('src');
+}
+$('terminar').addEventListener('click', async () => { $('terminar').disabled = true; try { await vaciar(); await api('POST', '/api/bot/remoto/terminar', {}); } catch (e) { alert(e.message); } finally { $('terminar').disabled = false; } });
+$('cancelar').addEventListener('click', async () => { if (!confirm('¿Cancelar la grabación? No se guardará nada.')) return; try { await api('POST', '/api/bot/remoto/cancelar', {}); } catch (e) { alert(e.message); } });
+$('atras').addEventListener('click', () => accion({ tipo: 'atras' }));
+$('recargar').addEventListener('click', () => accion({ tipo: 'recargar' }));
+
+/* ---------- acciones: en orden, una petición a la vez ---------- */
+let cola = [], enviando = false;
+function accion(a) {
+  const u = cola[cola.length - 1];
+  if (u && a.tipo === 'mover' && u.tipo === 'mover') cola[cola.length - 1] = a;
+  else if (u && a.tipo === 'escribir' && u.tipo === 'escribir' && u.texto.length + a.texto.length < 1500) u.texto += a.texto;
+  else cola.push(a);
+  if (!enviando) vaciar();
+}
+async function vaciar() {
+  if (enviando) return;
+  enviando = true;
+  try {
+    while (cola.length) {
+      const lote = cola.splice(0, 100);
+      try { await api('POST', '/api/bot/remoto/acciones', { acciones: lote }); }
+      catch (e) { texto($('avisoRemoto'), e.message); if (e.status === 401 || e.status === 403 || e.status === 404) { cola = []; break; } }
+    }
+  } finally { enviando = false; }
+}
+
+/* ratón: las coordenadas de la imagen (a escala) se pasan a las de la página del bot */
+const img = $('pantalla'), tecl = $('teclado');
+const BOTON = ['izquierdo', 'medio', 'derecho'];
+function punto(ev) {
+  const r = img.getBoundingClientRect();
+  return { x: Math.round(Math.max(0, Math.min(r.width, ev.clientX - r.left)) / r.width * tam.ancho), y: Math.round(Math.max(0, Math.min(r.height, ev.clientY - r.top)) / r.height * tam.alto) };
+}
+let pulsado = null, ultimoMover = 0;
+img.addEventListener('mousedown', (ev) => {
+  ev.preventDefault();
+  tecl.focus({ preventScroll: true }); img.classList.add('foco');
+  const b = BOTON[ev.button] || 'izquierdo';
+  pulsado = { boton: b, n: Math.min(3, ev.detail || 1) };
+  accion({ tipo: 'abajo', boton: b, n: pulsado.n, ...punto(ev) });
+});
+window.addEventListener('mouseup', (ev) => {
+  if (!pulsado) return;
+  accion({ tipo: 'arriba', boton: pulsado.boton, n: pulsado.n, ...punto(ev) });
+  pulsado = null;
+});
+img.addEventListener('mousemove', (ev) => {
+  const t = performance.now();
+  if (t - ultimoMover < 60 && !pulsado) return;
+  ultimoMover = t;
+  accion({ tipo: 'mover', ...punto(ev) });
+});
+img.addEventListener('contextmenu', (ev) => ev.preventDefault());
+img.addEventListener('dragstart', (ev) => ev.preventDefault());
+let rueda = null;
+img.addEventListener('wheel', (ev) => {
+  ev.preventDefault();
+  const f = ev.deltaMode === 1 ? 40 : ev.deltaMode === 2 ? 800 : 1;
+  if (!rueda) { rueda = { tipo: 'rueda', dx: 0, dy: 0, ...punto(ev) }; setTimeout(() => { accion(rueda); rueda = null; }, 60); }
+  rueda.dx += ev.deltaX * f; rueda.dy += ev.deltaY * f;
+}, { passive: false });
+tecl.addEventListener('blur', () => img.classList.remove('foco'));
+
+/* teclado: lo que se escribe (con ñ, acentos y teclas muertas) llega por «input»; las teclas especiales y los atajos, por keydown */
+const ESPECIALES = new Set(['Enter', 'Tab', 'Backspace', 'Delete', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Insert', 'ContextMenu', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12']);
+tecl.addEventListener('keydown', (ev) => {
+  if (ev.isComposing || ev.key === 'Dead' || ev.key === 'Process') return;
+  const altgr = ev.ctrlKey && ev.altKey && ev.key.length === 1;          // AltGr en Windows (@, #, €…): es texto
+  if (altgr) return;
+  if (ESPECIALES.has(ev.key) || ((ev.ctrlKey || ev.metaKey || ev.altKey) && ev.key.length === 1)) {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'v') return;   // pegar: llega por «paste»
+    ev.preventDefault();
+    const mods = [ev.ctrlKey && 'Control', ev.altKey && 'Alt', ev.shiftKey && ev.key.length > 1 && 'Shift', ev.metaKey && 'Meta'].filter(Boolean);
+    const k = ev.key.length === 1 ? (ev.key === ' ' ? 'Space' : ev.key.toLowerCase()) : ev.key;
+    accion({ tipo: 'tecla', tecla: [...mods, k].join('+') });
+  }
+});
+tecl.addEventListener('input', (ev) => {
+  if (ev.isComposing) return;
+  const v = tecl.value; tecl.value = '';
+  if (v) accion({ tipo: 'escribir', texto: v.replace(/\r?\n/g, '') });
+});
+tecl.addEventListener('compositionend', () => { const v = tecl.value; tecl.value = ''; if (v) accion({ tipo: 'escribir', texto: v }); });
+tecl.addEventListener('paste', (ev) => {
+  ev.preventDefault();
+  const t = (ev.clipboardData && ev.clipboardData.getData('text')) || '';
+  if (t) accion({ tipo: 'pegar', texto: t.slice(0, 2000) });
+});
+
+/* ---------- listas desplegables y calendarios del navegador (no salen en la imagen) ---------- */
+let eleccionActual = null;
+function mostrarEleccion(e) {
+  eleccionActual = e;
+  $('velo').classList.toggle('visible', !!e);
+  if (!e) { tecl.focus({ preventScroll: true }); return; }
+  $('eleccionTitulo').textContent = (e.tipo === 'lista' ? 'Elige en la lista' : 'Elige la fecha') + (e.etiqueta ? ': ' + e.etiqueta : '');
+  $('filtro').classList.toggle('oculto', e.tipo !== 'lista' || (e.opciones || []).length < 12);
+  $('opciones').classList.toggle('oculto', e.tipo !== 'lista');
+  $('fechaCaja').classList.toggle('oculto', e.tipo !== 'fecha');
+  if (e.tipo === 'lista') { $('filtro').value = ''; pintarOpciones(); setTimeout(() => { const a = $('opciones').querySelector('[aria-current="true"]') || $('opciones').querySelector('button'); if (a) a.focus(); }, 0); }
+  else {
+    const f = $('fecha'); f.type = ['date', 'datetime-local', 'month', 'week', 'time'].includes(e.tipoCampo) ? e.tipoCampo : 'date';
+    f.value = e.valor || ''; f.min = e.min || ''; f.max = e.max || ''; setTimeout(() => f.focus(), 0);
+  }
+}
+function pintarOpciones() {
+  const e = eleccionActual; const q = $('filtro').value.trim().toLowerCase();
+  const nodos = []; let grupo = null;
+  for (const o of e.opciones || []) {
+    if (q && !o.texto.toLowerCase().includes(q)) continue;
+    if (o.grupo && o.grupo !== grupo) { grupo = o.grupo; const g = document.createElement('div'); g.className = 'grupo'; g.textContent = o.grupo; nodos.push(g); }
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = o.texto || '(vacío)'; b.disabled = o.deshabilitada;
+    if (o.i === e.actual) b.setAttribute('aria-current', 'true');
+    b.addEventListener('click', () => { accion({ tipo: 'elegir', id: e.id, valor: String(o.i) }); eleccionVista = 'hecha' + e.id; mostrarEleccion(null); });
+    nodos.push(b);
+  }
+  $('opciones').replaceChildren(...nodos);
+}
+$('filtro').addEventListener('input', pintarOpciones);
+$('ponerFecha').addEventListener('click', () => { const e = eleccionActual; if (!e || !$('fecha').value) return; accion({ tipo: 'elegir', id: e.id, valor: $('fecha').value }); eleccionVista = 'hecha' + e.id; mostrarEleccion(null); });
+$('cerrarEleccion').addEventListener('click', () => { const e = eleccionActual; accion({ tipo: 'cerrar_eleccion' }); if (e) eleccionVista = 'hecha' + e.id; mostrarEleccion(null); });
+$('velo').addEventListener('keydown', (ev) => { if (ev.key === 'Escape') $('cerrarEleccion').click(); });
+
+/* ---------- al entrar (o al volver tras un corte): si hay una grabación mía en curso, se vuelve a ella ---------- */
+async function revisarAlEntrar() {
+  try {
+    const e = await api('GET', '/api/bot/remoto/estado');
+    if (e.mia && e.modo === 'grabando' && e.ocupado) { abrirGrabacion(); return; }
+  } catch (err) { if (err.status === 403 || err.status === 401) { $('errorForm').textContent = err.message; } }
+  cargarReportes();
+}
+revisarAlEntrar();
+</script>
+<!--fin-app-->
+</body>
+</html>

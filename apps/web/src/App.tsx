@@ -14,6 +14,7 @@ import { CoberturaBarra } from './componentes/Cobertura.tsx';
 import { Precios, preciosDePedido } from './componentes/Precios.tsx';
 import { AvisoNuevos, hayNuevos, useNuevos } from './componentes/Nuevos.tsx';
 import { AvisosLuis } from './componentes/TrasladosLuis.tsx';
+import { CambiarMiClave } from './componentes/Usuarios.tsx';
 
 /* Lo que no se usa al abrir la web se descarga cuando se abre (la web abre más rápido). */
 const Tiendas = lazy(() => import('./componentes/Tiendas.tsx').then(m => ({ default: m.Tiendas })));
@@ -53,6 +54,7 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
   const [reportes, setReportes] = useState(false);   // «Reportes» de arriba: bajar con el bot o importar a mano
   useEffect(() => { const f = () => setPrimeros(true); addEventListener('abrir-primeros-pasos', f); return () => removeEventListener('abrir-primeros-pasos', f); }, []);
   const [correo, setCorreo] = useState<{ asunto: string; cuerpo: string } | null>(null);
+  const [miClave, setMiClave] = useState(false);
   const [avisos, setAvisos] = useState<{ id: number; t: string; k: string }[]>([]);
   const aviso = useCallback((t: string, k: string = 'info') => { const id = Date.now() + Math.random(); setAvisos(a => [...a, { id, t, k }]); setTimeout(() => setAvisos(a => a.filter(x => x.id !== id)), 3500); }, []);
 
@@ -165,10 +167,13 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
             <button tabIndex={0} className="btn btn-sm btn-ghost gap-2"><span className="w-7 h-7 rounded-full grad text-white grid place-items-center text-xs font-bold">{usuario.nombre.slice(0, 1).toUpperCase()}</span>{usuario.nombre.split(' ')[0]}</button>
             <ul tabIndex={0} className="dropdown-content menu bg-base-100 border border-base-300 rounded-box z-30 w-56 p-2 shadow-xl">
               <li className="menu-title">{usuario.nombre} · {usuario.rol === 'almacen' ? 'almacén (solo consulta)' : 'comprador'}</li>
+              <li><button onClick={() => setMiClave(true)}>Cambiar mi contraseña</button></li>
+              {!soloLectura && <li><a href="/grabar-remoto" target="_blank" rel="noopener">Grabar reporte del ERP (desde cualquier PC)</a></li>}
               <li><button onClick={async () => { await api.logout().catch(() => null); qc.clear(); location.reload(); }}>Salir</button></li>
             </ul></div>}
         </header>
 
+        {miClave && <CambiarMiClave aviso={aviso} onCerrar={() => setMiClave(false)} />}
         <AvisoNuevos aviso={aviso} soloLectura={soloLectura} onColocado={() => setCargaVista(null)} />
         <AvisosLuis aviso={aviso} />
 

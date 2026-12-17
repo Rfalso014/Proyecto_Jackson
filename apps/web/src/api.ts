@@ -79,6 +79,7 @@ export interface Nuevos { cargas: CargaEnEspera[]; lista: { id: number; nombre: 
 export interface EstadoEntrada { ruta: string; carpetaProcesados: string; carpetaErrores: string; revision: string | null; esperando: string[];
   pendientes: { archivo: string; tipo: string; modulo: string; desde?: string | null; hasta?: string | null; recibido?: string; origen?: string }[]; ultimos: HechoEntrada[]; errores: string[] }
 
+export interface UsuarioApp { id: number; usuario: string; nombre: string; rol: 'comprador' | 'almacen'; activo: boolean; creado: string }
 export interface Sesion { requiereLogin: boolean; usuario: { id: number; usuario: string; nombre: string; rol: 'comprador' | 'almacen' } | null }
 export interface Respaldos { base: 'postgres' | 'pglite'; respaldos: { archivo: string; fecha: string; bytes: number }[] }
 
@@ -100,6 +101,11 @@ export const api = {
   sesion: () => pedir<Sesion>('/api/sesion'),
   login: (usuario: string, clave: string) => pedir('/api/login', { method: 'POST', body: JSON.stringify({ usuario, clave }) }),
   logout: () => pedir('/api/logout', { method: 'POST', body: '{}' }),
+  primerUsuario: (x: { usuario: string; nombre: string; clave: string }) => pedir('/api/primer-usuario', { method: 'POST', body: JSON.stringify(x) }),
+  miClave: (actual: string, nueva: string) => pedir('/api/mi-clave', { method: 'POST', body: JSON.stringify({ actual, nueva }) }),
+  usuarios: () => pedir<UsuarioApp[]>('/api/usuarios'),
+  crearUsuario: (x: { usuario: string; nombre: string; rol: UsuarioApp['rol']; clave: string }) => pedir<{ id: number }>('/api/usuarios', { method: 'POST', body: JSON.stringify(x) }),
+  cambiarUsuario: (id: number, x: Partial<{ nombre: string; rol: UsuarioApp['rol']; activo: boolean; clave: string }>) => pedir('/api/usuarios/' + id, { method: 'PUT', body: JSON.stringify(x) }),
   respaldos: () => pedir<Respaldos>('/api/respaldos'),
   respaldar: () => pedir<{ archivo: string; bytes: number }>('/api/respaldos', { method: 'POST', body: '{}' }),
   analisis: (m: Modulo, cob: number, carga?: number | null) => pedir<Analisis>(`/api/analisis?modulo=${m}&cob=${cob}${carga ? `&carga=${carga}` : ''}`),

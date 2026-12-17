@@ -6,6 +6,7 @@ import { api, type EstadoLuis } from '../api.ts';
 import { useEstado } from '../estado.ts';
 import { Cabecera } from './Resumen.tsx';
 import { RepartoAprendido } from './RepartoAprendido.tsx';
+import { Usuarios } from './Usuarios.tsx';
 import { Cargando, ESTADO_AYUDA, Ico, glosario } from './ui.tsx';
 import { ESTADO_TXT } from '@baldera/core/calculo';
 
@@ -55,6 +56,7 @@ export function Ajustes() {
         </div>}
       </Seccion>
 
+      <Usuarios aviso={aviso} />
       <ConexionLuis />
       <EnlaceParaLuis />
 

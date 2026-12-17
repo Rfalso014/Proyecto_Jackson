@@ -58,6 +58,7 @@ _cancelar = threading.Event()
 _pausa = threading.Event()
 _peticion = None
 _grabador = None
+_remoto = None                # SesionRemota mientras se graba desde otra PC (/grabar-remoto)
 _probando = threading.Lock()
 
 
@@ -476,6 +477,7 @@ def texto_ident(ident: dict, modulo: str | None) -> str:
 
 
 def grabar(datos: dict) -> dict:
+    global _remoto
     url = str(datos.get("url") or "").strip()
     if not re.match(r"https?://", url):
         raise ValueError("Escribe la dirección de la página donde empieza el reporte (https://…).")
@@ -483,6 +485,9 @@ def grabar(datos: dict) -> dict:
     modulo = datos.get("modulo") if datos.get("modulo") in MODULOS else None
     nav_pedido = _nav_valido(datos["navegador"]) if datos.get("navegador") else None
     esperado = datos.get("esperado") if datos.get("esperado") in TIPOS else None   # «Grabar Ventas»: tiene que bajar ventas
+    remoto = datos.get("remoto") is True         # desde otra PC: navegador oculto y manejado por /grabar-remoto
+    if remoto and _url_prohibida(url):
+        raise ValueError("Esa dirección no se puede grabar: apunta a esta misma app o al bot.")
     if not _ocupado.acquire(blocking=False):
         raise RuntimeError("El bot ya está ocupado (grabando o descargando).")
     try:
@@ -508,9 +513,15 @@ def grabar(datos: dict) -> dict:
     _estado.clear()
     nav = nav_pedido if nav_pedido in mod_nav.NAVEGADORES else cfg["navegador"]
     _estado.update(modo="grabando", reporte_id=rid, reporte=nombre, pasos=[], inicio=ahora(), lineas=deque(maxlen=60),
-                   navegador=mod_nav.NAVEGADORES.get(nav, nav))
-    _linea("Abriendo el navegador… Haz en esa ventana lo mismo que haces para sacar el reporte y descárgalo. Al terminar, cierra la ventana o pulsa «Terminar».")
+                   navegador=mod_nav.NAVEGADORES.get(nav, nav), remoto=remoto)
+    if remoto:
+        _linea("Abriendo el navegador del bot… Haz en la imagen lo mismo que haces para sacar el reporte y descárgalo. Al terminar, pulsa «Terminar y guardar».")
+    else:
+        _linea("Abriendo el navegador… Haz en esa ventana lo mismo que haces para sacar el reporte y descárgalo. Al terminar, cierra la ventana o pulsa «Terminar».")
 
+    if remoto:
+        from motor_bot.remoto import SesionRemota
+        _remoto = SesionRemota(al_inactivo=lambda: cancelar(por="inactividad"))
     carpeta = RAIZ_P / "descargas" / "grabacion" / f"reporte_{rid}"
     shutil.rmtree(carpeta, ignore_errors=True)
     carpeta.mkdir(parents=True, exist_ok=True)
@@ -526,7 +537,7 @@ def grabar(datos: dict) -> dict:
                 "problema": no_corresponde(None, modulo, ident), "ident": ident}
 
     def trabajo() -> None:
-        global _grabador
+        global _grabador, _remoto
         nonlocal nombre, tipo
         try:
             from motor_bot.flujo import Flujo
@@ -534,6 +545,8 @@ def grabar(datos: dict) -> dict:
             flujo = Flujo(nombre=nombre, url=url)
         except Exception as e:  # noqa: BLE001 (que nunca se quede «grabando» sin hacer nada)
             _estado.update(resultado="error", mensaje=f"No se pudo empezar a grabar: {e}"[:400], fin=ahora())
+            if _remoto is not None:
+                _remoto.terminar()
             _ocupado.release()
             return
 
@@ -555,11 +568,14 @@ def grabar(datos: dict) -> dict:
         try:
             _grabador = GrabadorWeb(flujo, _perfil(rid, nav), navegador=nav, oculto=False, al_evento=al_evento,
                                     fechas_automaticas=True, carpeta_descargas_grabacion=str(carpeta),
-                                    accesos=_accesos())
+                                    accesos=_accesos(), remoto=_remoto)
             _grabador.grabar(url)
             _estado["pasos"] = [_paso_legible(p.a_dict()) for p in flujo.pasos]
             if _cancelar.is_set():
-                _estado.update(resultado="cancelada", mensaje="Grabación cancelada: no se guardó nada.")
+                por_inactividad = _estado.get("cancelado_por") == "inactividad"
+                _estado.update(resultado="cancelada", mensaje="Nadie estuvo conectado 5 minutos: se canceló la grabación y se cerró "
+                                                              "el navegador. No se guardó nada." if por_inactividad
+                               else "Grabación cancelada: no se guardó nada.")
                 return
             if len(flujo.pasos) <= 1:
                 _estado.update(resultado="vacia", mensaje="No se grabó ningún paso (solo se abrió la página). No se guardó.")
@@ -624,6 +640,9 @@ def grabar(datos: dict) -> dict:
             _estado.update(resultado="error", mensaje=f"No se pudo grabar: {e}"[:400])
         finally:
             _grabador = None
+            if _remoto is not None:
+                _remoto.terminar()
+                _remoto = None
             _estado["fin"] = ahora()
             _ocupado.release()
 
@@ -639,6 +658,36 @@ def terminar_grabacion(guardar_pasos: bool = True) -> bool:
         _cancelar.set()
     g.detener()
     return True
+
+
+def _url_prohibida(url: str) -> bool:
+    """La grabación a distancia no puede abrir el propio bot (ni la app, que la valida antes)."""
+    u = urlparse(url)
+    host = (u.hostname or "").lower()
+    try:
+        puerto = u.port or (443 if u.scheme == "https" else 80)
+    except ValueError:
+        return True
+    local = host in ("localhost", "0.0.0.0", "::1", "::") or host.startswith("127.") or host.endswith(".localhost")
+    return u.scheme not in ("http", "https") or not host or (local and puerto == PUERTO)
+
+
+# ── Grabar desde otra PC (la app hace de puente: /api/bot/remoto/…) ─────
+
+def _sesion_remota():
+    r = _remoto
+    if r is None or r.terminada:
+        raise LookupError("No hay ninguna grabación a distancia en curso.")
+    return r
+
+
+def remoto_estado() -> dict:
+    r = _remoto
+    e = progreso()
+    e.pop("acceso", None)
+    e["es_remoto"] = bool(_estado.get("remoto"))      # lo que hace (o hizo) el bot es una grabación a distancia
+    e["remoto"] = r.estado() if r is not None and not r.terminada else None
+    return e
 
 
 # ── Descargar ───────────────────────────────────────────────────────────
@@ -866,6 +915,17 @@ class Manejador(BaseHTTPRequestHandler):
                 return self._responder(200, grabar(d))
             if metodo == "POST" and ruta == "/terminar":
                 return self._responder(200, {"ok": terminar_grabacion(d.get("guardar", True) is not False)})
+            if metodo == "GET" and ruta == "/remoto/estado":
+                return self._responder(200, remoto_estado())
+            if metodo == "GET" and ruta == "/remoto/cuadro":
+                q = dict(x.split("=", 1) for x in (urlparse(self.path).query or "").split("&") if "=" in x)
+                desde = int(q.get("desde") or 0) if str(q.get("desde") or "0").isdigit() else 0
+                return self._responder(200, _sesion_remota().cuadro(desde, espera=12.0))
+            if metodo == "POST" and ruta == "/remoto/acciones":
+                acciones = d.get("acciones")
+                if not isinstance(acciones, list):
+                    raise ValueError("Faltan las acciones.")
+                return self._responder(200, {"ok": True, "n": _sesion_remota().encolar(acciones)})
             if metodo == "POST" and ruta == "/ejecutar":
                 ids = [int(x) for x in d.get("ids") or []] or None
                 return self._responder(200, {"ok": ejecutar(ids)})

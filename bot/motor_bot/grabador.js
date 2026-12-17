@@ -418,6 +418,7 @@
   const tecleado = new WeakSet();        // campos en los que el usuario escribió con el teclado
   let sesion = null;                     // {base: Map(campo→valor), ids: [], apertura: {id, el}|null, t, n}
   let ultimoClicFuera = null;            // {id, el, t}: último clic fuera de un calendario
+  let ultimoEnter = null;                // {form, t}: Enter en un campo; el navegador «pulsa» solo el botón de envío
 
   function camposTexto() {
     const r = [];
@@ -771,6 +772,19 @@
   window.addEventListener('change', alCambiar, true);
   window.addEventListener('focusout', alCambiar, true);
 
+  /* Grabación a distancia (remoto.js): la lista desplegable o la fecha se eligen en la página de la otra PC y aquí se
+     pone el valor con JavaScript. Esos eventos no son «reales» (isTrusted = false) y alCambiar los ignora, así que
+     remoto.js avisa con esto para que quede el mismo paso que si una persona lo hubiera elegido. */
+  window.__botRemotoCambio = (el) => {
+    if (!el || el.nodeType !== 1) return;
+    if (el.tagName === 'SELECT') {
+      const op = el.selectedOptions && el.selectedOptions[0];
+      const d = descripcionElemento(el);
+      d.tipo = 'seleccionar'; d.valor = el.value; d.etiqueta = op ? norm(op.textContent) : '';
+      enviar(d);
+    } else if (esCampoTexto(el)) volcar(el);
+  };
+
   // ---------------------------------------------------------------- clics
   function omitirClic(el) {
     const t = el.tagName;
@@ -824,6 +838,13 @@
     if (!dentro && sesion) revisarSesion(false);
     if (omitirClic(el)) return;
     if (e.detail >= 3) return;
+    // Enter en un campo de un formulario: el navegador lanza él mismo un clic (detail 0) en el botón de envío.
+    // Ese clic no lo hizo la persona y ya queda el paso «Tecla Enter»: si se grabara, al repetirlo se buscaría
+    // un botón que ya no está (la página cambió con el Enter).
+    if (e.detail === 0 && ultimoEnter && Date.now() - ultimoEnter.t < 500 && el && el.form && el.form === ultimoEnter.form) {
+      ultimoEnter = null;
+      return;
+    }
     const d = descripcionElemento(el);
     d.tipo = 'clic';
     d.boton = e.button === 1 ? 'medio' : 'izquierdo';
@@ -871,6 +892,7 @@
     if (!t || t.nodeType !== 1) return;
     const campo = esCampoTexto(t) || t.tagName === 'SELECT';
     if (e.key === 'Enter' && (!campo || t.tagName === 'TEXTAREA' || t.isContentEditable)) return; // en botones/enlaces ya hay un clic
+    if (e.key === 'Enter') ultimoEnter = t.form ? { form: t.form, t: Date.now() } : null;
     if (esCampoTexto(t)) volcar(t);       // primero el valor escrito
     const d = campo ? descripcionElemento(t) : { candidatos: [], objetivo: '' };
     d.tipo = 'tecla';

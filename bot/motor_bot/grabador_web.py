@@ -29,8 +29,11 @@ class ErrorGrabacion(RuntimeError):
 class GrabadorWeb:
     def __init__(self, flujo, carpeta_perfil, navegador="chrome", oculto=False, al_evento=None,
                  hoy=None, fechas_automaticas=False, carpeta_descargas_grabacion=None, agrupar_inicio_sesion=True,
-                 accesos=None):
+                 accesos=None, remoto=None):
         self.flujo = flujo
+        # Grabación a distancia (motor_bot/remoto.py): navegador oculto, imagen en vivo y acciones desde otra PC.
+        # Sin ella todo funciona como siempre (ventana visible en esta PC).
+        self.remoto = remoto
         self.carpeta_perfil = carpeta_perfil
         self.navegador = navegador
         self.oculto = oculto
@@ -82,7 +85,7 @@ class GrabadorWeb:
             self._anadir(Paso("abrir_url", url=url))
         try:
             with sync_playwright() as p:
-                ctx = mod_navegador.abrir_contexto(p, self.carpeta_perfil, self.navegador, self.oculto)
+                ctx = mod_navegador.abrir_contexto(p, self.carpeta_perfil, self.navegador, self.oculto or self.remoto is not None)
                 self.contexto = ctx
                 try:
                     self._preparar(ctx)
@@ -94,6 +97,8 @@ class GrabadorWeb:
                     self._cerrar_grabacion()
                 finally:
                     self._listo.set()
+                    if self.remoto is not None:
+                        self.remoto.cerrar()
                     try:
                         ctx.close()
                     except Exception:
@@ -107,6 +112,8 @@ class GrabadorWeb:
     def _preparar(self, ctx):
         ctx.expose_binding("__botEvento", self._al_binding)
         ctx.add_init_script(path=RUTA_JS)
+        if self.remoto is not None:
+            self.remoto.preparar(self, ctx)
         ctx.on("page", self._registrar_pagina)
         for pg in ctx.pages:
             self._registrar_pagina(pg)
@@ -115,6 +122,8 @@ class GrabadorWeb:
         self.paginas.append(pg)
         pg.on("download", lambda d, pg=pg: self._cola.put(("descarga", pg, d)))
         pg.on("dialog", lambda dlg: self._aceptar_dialogo(dlg))
+        if self.remoto is not None:
+            self.remoto.pagina_nueva(pg)
 
     @staticmethod
     def _aceptar_dialogo(dlg):
@@ -153,7 +162,9 @@ class GrabadorWeb:
     def _bucle(self):
         while not self._parar.is_set():
             self._vaciar()
-            if not self._bombear():
+            if self.remoto is not None:
+                self.remoto.atender(self)
+            if not self._bombear(20 if self.remoto is not None else 50):
                 self.al_evento("estado", texto="Se cerró el navegador.")
                 break
 

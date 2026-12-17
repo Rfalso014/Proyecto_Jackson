@@ -100,6 +100,16 @@ bot\.venv\Scripts\pip install -r bot\requirements.txt
 **Los reportes que alimentan la app** (arriba en «Bot ERP», y la primera vez en la pantalla de inicio): un lugar para Ventas, Existencia y la Lista de precios. Se sube cada Excel en su lugar, o todos juntos; la app mira hoja por hoja qué es y, si no corresponde (por ejemplo, la existencia en el lugar de ventas, o la de otro módulo), lo dice ahí mismo. Las ventas del ERP no traen las fechas: se pide cuántos «Meses» eliges en el ERP (vienen puestos 3). «Actualizar» carga todo; lo de antes pasa al Histórico. El botón «Subir Excel» de arriba lleva ahí.
 **Subir a mano:** en «Carpeta de entrada» se pueden arrastrar los Excel desde cualquier PC de la red; se cargan al momento. El servidor arranca el bot solo en `127.0.0.1:5186` con una clave interna (`data\bot\.clave`).
 
+### Grabar un reporte desde otra PC (`/grabar-remoto`)
+El «Grabar» de siempre abre la ventana del navegador **en la PC del servidor**. Para grabar desde cualquier otra PC hay una página aparte: `https://<la dirección de la app>/grabar-remoto` (también en el menú del usuario → «Grabar reporte del ERP (desde cualquier PC)»).
+- El navegador del bot sigue corriendo **oculto en la PC del servidor** (1366×850). La página muestra la imagen en vivo y le manda los clics, el teclado (con ñ, acentos, Enter, Tab, atajos como Ctrl+A), la rueda y lo que se pega. Los pasos se graban igual que con una persona.
+- Se pide la dirección del ERP, el nombre, el tipo y el módulo, o se elige un reporte que ya existe para **volver a grabarlo**. Se ven los pasos grabados, el archivo que bajó, y los botones **Terminar y guardar** y **Cancelar**. «Atrás» y «Recargar» manejan la página del ERP.
+- Si el ERP abre otra pestaña o ventana, se muestra sola y arriba se puede cambiar entre ellas.
+- Las **listas desplegables** (`<select>`) y los **calendarios del navegador** no salen en la imagen (se comprobó con Edge oculto). Al pulsarlos aparece una ventanita en la página con las opciones o la fecha. Lo elegido queda grabado como paso.
+- Si se corta la conexión, la página avisa y se reconecta; al volver a abrir `/grabar-remoto` se sigue en la misma grabación. Si nadie la mira durante **5 minutos**, se cancela y se cierra el navegador.
+- **Seguridad:** solo usuarios con sesión y rol **comprador** (también para ver la imagen). Sin usuarios creados, la función está apagada. Una sola grabación a la vez, y solo la ve y la maneja quien la empezó. Solo funciona por **HTTPS** (por ejemplo, la dirección de Tailscale) o en la **propia PC del servidor** (`http://localhost`), porque se escribe la contraseña del ERP. Desde otra PC por `http://10.x.x.x` no deja. No se guarda en registros ni en disco lo que se teclea ni las imágenes. Las contraseñas siguen yendo solo al Administrador de credenciales de Windows. Solo se aceptan direcciones http o https, y nunca la de esta app ni la del bot.
+- Para probar sin el ERP real: `bot\pruebas\erp_falso.py` (ERP falso con inicio de sesión, lista, calendario, ventana nueva y Excel) y `bot\pruebas\servicio_prueba.py` (el bot con las contraseñas en memoria, sin tocar Windows). Pruebas del modo remoto: `bot\.venv\Scripts\python -m unittest discover -s bot\pruebas`.
+
 ## Vistas
 Resumen · Compra · Traslados · Tiendas · Alertas · Histórico · **Ajustes**.
 En Ajustes se corrige lo que la app recuerda:
@@ -148,6 +158,10 @@ Las rutas por carretera (tiempo y km) están calculadas con OSRM sobre OpenStree
 
 ## Usuarios (login opcional)
 Mientras no exista ningún usuario activo, la app no pide login. Al crear el primero, empieza a pedirlo.
+
+**Desde la app:** en **Ajustes → Inicio de sesión** se crea el primer usuario (queda «comprador» y con la sesión abierta). Desde ese momento, en **Ajustes → Usuarios** un comprador crea usuarios, cambia su rol, les pone otra contraseña y los activa o desactiva. Siempre tiene que quedar un comprador activo. Cada persona cambia su propia contraseña en el menú de su nombre → «Cambiar mi contraseña» (pide la actual). Al cambiar una contraseña o un rol, o al desactivar a alguien, se cierran sus sesiones abiertas.
+
+**Desde la consola** (igual que antes):
 ```powershell
 npm run usuarios -- crear jackson comprador "Jackson"
 npm run usuarios -- crear luis almacen "Luis"
@@ -155,10 +169,10 @@ npm run usuarios -- listar
 npm run usuarios -- clave jackson          # cambiar contraseña
 npm run usuarios -- desactivar luis
 ```
-- **comprador**: puede hacer todo.
+- **comprador**: puede hacer todo y administra los usuarios.
 - **almacen**: solo consulta y descarga Excel; no carga reportes, no cambia pedidos ni ajustes.
 
-La contraseña se escribe en la consola y no se muestra. Mínimo 10 caracteres, con letras y números. La sesión dura 12 horas. Después de 8 intentos fallidos desde una misma PC, se bloquea 15 minutos.
+En la consola, la contraseña se escribe y no se muestra. Mínimo 10 caracteres, con letras y números. La sesión dura 12 horas; por HTTPS la cookie lleva además `Secure`. Después de 8 intentos fallidos desde una misma PC, se bloquea 15 minutos.
 
 ## Respaldos automáticos
 - La app guarda un respaldo al arrancar (si el último tiene más de un día) y otro todos los días a las 10 p. m., en `app\respaldos\`. Conserva los últimos 30.
@@ -235,7 +249,8 @@ Para no depender del servidor público de prueba de OSRM:
 Para actualizar el mapa, repite los pasos 2 a 4.
 
 ## Seguridad
-- Pensada para la red local. **No la publiques a internet.** Sin usuarios, cualquiera que llegue a la URL puede ver y cambiar datos. Crea usuarios para Jackson y Luis.
+- Pensada para la red local. **No la publiques a internet.** Sin usuarios, cualquiera que llegue a la URL puede ver y cambiar datos. Crea usuarios para Jackson y Luis (Ajustes → Inicio de sesión).
+- «Grabar desde otra PC» (`/grabar-remoto`) solo funciona con usuarios creados, para el rol comprador y por HTTPS o en la propia PC (ver «Bot del ERP»).
 - Las peticiones que cambian datos exigen un encabezado propio de la app, lo que bloquea que otro sitio web las haga desde el navegador.
 - Solo se aceptan archivos .xlsx o .xls de hasta 20 MB. Las consultas a la base son parametrizadas.
 - `.env` (contraseña de la base) no se comparte ni se sube a git.
