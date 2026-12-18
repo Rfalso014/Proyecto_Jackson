@@ -1,16 +1,17 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { ESTADO_HEX, ESTADO_TXT, fmt, type Estado } from '@baldera/core/calculo';
 import { titulo } from '@baldera/core/colores';
-import { MODULOS, type Tienda } from '@baldera/core/tipos';
+import type { Tienda } from '@baldera/core/tipos';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../api.ts';
 import { useEstado } from '../estado.ts';
 import { Cabecera } from './Resumen.tsx';
+import { Ico } from './ui.tsx';
 
 // el mapa (MapLibre, lo más pesado de la web) se descarga solo cuando se abre la pestaña «Mapa»
 const MapaTiendas = lazy(() => import('./MapaTiendas.tsx').then(m => ({ default: m.MapaTiendas })));
 
-export const colorZona = (t: Tienda) => t.zona === 'Metro' ? '#FF3A3B' : t.zona === 'Norte' ? '#FB644B' : '#94A3B8';
+export const colorZona = (t: Tienda) => t.zona === 'Metro' ? '#E8023B' : t.zona === 'Norte' ? '#FB644B' : '#94A3B8';
 
 /* ---------- Matriz modelos × tiendas (se usa en Tiendas y en Alertas) ---------- */
 export function Matriz({ soloAlertas }: { soloAlertas: boolean }) {
@@ -101,18 +102,78 @@ function Tarjetas() {
   );
 }
 
-export function Tiendas({ tema }: { tema: string }) {
-  const { modulo } = useEstado();
-  const [v, setV] = useState<'calor' | 'tarjetas' | 'mapa'>('calor');
+/* ---------- Lista: qué tienda necesita más, y su detalle al lado ---------- */
+function Lista() {
+  const datos = usePorTienda();
+  const { modelos, ctx, abrirModelo, aviso } = useEstado();
+  const qc = useQueryClient();
+  const [orden, setOrden] = useState<'cero' | 'ventas'>('cero');
+  const lista = useMemo(() => datos.filter(x => x.t.zona !== 'Almacén').slice().sort((a, b) => orden === 'cero' ? b.q - a.q || b.pq - a.pq || b.v - a.v : b.v - a.v), [datos, orden]);
+  const [selId, setSelId] = useState<number | null>(null);
+  const sel = lista.find(x => x.t.id === selId) ?? lista[0];
+  const maxF = Math.max(1, ...lista.map(x => x.q + x.pq + x.par)), maxV = Math.max(1, ...lista.map(x => x.v));
+  const cambiar = async (t: Tienda) => {
+    try { await api.tiendaActiva(t.id, !t.activa); await qc.invalidateQueries({ queryKey: ['analisis'] }); aviso(`${t.corto}: ${t.activa ? 'inactiva (solo dona)' : 'activa (puede recibir)'}`, 'success'); }
+    catch (e) { aviso((e as Error).message, 'error'); }
+  };
+  const deTienda = (estado: Estado) => sel ? modelos.filter(m => m.c.porTienda[sel.i]?.estado === estado).sort((a, b) => b.c.porTienda[sel.i].v - a.c.porTienda[sel.i].v) : [];
+  const enCero = deTienda('quiebre'), porQ = deTienda('porq');
+  if (!lista.length) return <div className="tarjeta p-10 text-center opacity-60">Sin tiendas con datos.</div>;
   return (
-    <main className="flex-1 px-6 pt-6 pb-28 space-y-5">
+    <div className="grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-4 items-start">
+      <div className="tarjeta">
+        <div className="flex items-center gap-3 px-4 py-3 border-b border-base-300 flex-wrap">
+          <div className="seg" role="group" aria-label="Ordenar tiendas">
+            {([['cero', 'Más en cero'], ['ventas', 'Más ventas']] as const).map(([k, t]) => <button key={k} className={orden === k ? 'on' : ''} aria-pressed={orden === k} onClick={() => setOrden(k)}>{t}</button>)}</div>
+          <span className="ml-auto text-xs flex gap-3 flex-wrap">{(['quiebre', 'porq', 'parado'] as Estado[]).map(k => <span key={k} className="inline-flex items-center gap-1"><i className="swatch" style={{ background: ESTADO_HEX[k] }} />{ESTADO_TXT[k]}</span>)}</span>
+        </div>
+        <ul>{lista.map((x, k) => { const on = sel?.t.id === x.t.id; return (
+          <li key={x.t.id}><button onClick={() => setSelId(x.t.id)} aria-pressed={on}
+            className={`w-full grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)_4.5rem] items-center gap-4 px-4 py-2.5 text-left border-b border-base-300/60 transition-colors ${on ? 'bg-primary/8 shadow-[inset_3px_0_0_var(--color-primary)]' : 'hover:bg-base-200/60'} ${x.t.activa ? '' : 'opacity-60'}`}>
+            <span className="flex items-center gap-2 min-w-0"><span className="w-1.5 h-6 rounded-full shrink-0" style={{ background: colorZona(x.t) }} /><b className="truncate text-sm">{x.t.corto}</b></span>
+            {orden === 'cero'
+              ? <span className="flex items-center gap-2 min-w-0"><span className="flex h-2.5 rounded-full overflow-hidden bg-base-200 crece-x" style={{ width: `${Math.max(2, (x.q + x.pq + x.par) / maxF * 100)}%`, animationDelay: `${k * 25}ms` }}>
+                  <i style={{ width: `${x.q / Math.max(1, x.q + x.pq + x.par) * 100}%`, background: ESTADO_HEX.quiebre }} /><i style={{ width: `${x.pq / Math.max(1, x.q + x.pq + x.par) * 100}%`, background: ESTADO_HEX.porq }} /><i className="flex-1" style={{ background: ESTADO_HEX.parado }} /></span>
+                  <span className="text-xs num opacity-70 whitespace-nowrap">{x.q} en cero</span></span>
+              : <span className="h-2.5 rounded-full grad crece-x" style={{ width: `${Math.max(2, x.v / maxV * 100)}%`, animationDelay: `${k * 25}ms` }} />}
+            <span className="text-right"><b className="num">{fmt(x.v)}</b><span className="block text-[10px] opacity-60">vendidas</span></span>
+          </button></li>); })}</ul>
+      </div>
+      {sel && <div className="tarjeta p-5 lg:sticky lg:top-20 space-y-4">
+        <div className="flex items-start gap-2">
+          <div className="min-w-0"><h2 className="font-bold text-xl truncate">{sel.t.corto}</h2><div className="text-xs opacity-60">{sel.t.zona === 'Metro' ? 'Santo Domingo' : sel.t.zona}{sel.t.ciudad ? ` · ${sel.t.ciudad}` : ''}</div></div>
+          <label className="ml-auto flex items-center gap-2 text-xs font-semibold cursor-pointer" title={sel.t.activa ? 'Activa: recibe y dona. Clic para marcarla inactiva.' : 'Inactiva: solo dona. Clic para activarla.'}>
+            {sel.t.activa ? 'Activa' : 'Inactiva'}<input type="checkbox" className="toggle toggle-sm toggle-success editable" checked={sel.t.activa} onChange={() => cambiar(sel.t)} aria-label={`${sel.t.corto} activa`} /></label>
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          {[['Vendidas', fmt(sel.v)], ['Stock', fmt(sel.e)], ['Le alcanza', sel.v ? `${fmt(sel.e / (sel.v / ctx.dias))} días` : '—']].map(([a, b]) => (
+            <div key={a} className="rounded-2xl bg-base-200 p-3"><div className="text-xs font-semibold opacity-60">{a}</div><div className="cifra text-xl">{b}</div></div>))}
+        </div>
+        {[['En cero', enCero, 'quiebre'], ['Por quebrarse', porQ, 'porq']].map(([t, xs, k]) => { const l = xs as typeof enCero; return (
+          <div key={t as string}>
+            <div className="flex items-center gap-2 font-semibold text-sm"><i className="swatch" style={{ background: ESTADO_HEX[k as Estado] }} />{t as string}<span className="opacity-60 num">{l.length}</span></div>
+            {l.length ? <ul className="mt-1.5 divide-y divide-base-300/60">{l.slice(0, 8).map(({ g, c }) => (
+              <li key={g.id}><button className="w-full flex items-center gap-2 py-1.5 text-sm text-left hover:text-primary" onClick={() => abrirModelo(g.id)}>
+                <span className="truncate">{titulo(g.nombre)}</span><span className="ml-auto text-xs opacity-60 num whitespace-nowrap">vendió {c.porTienda[sel.i].v} · tiene {c.porTienda[sel.i].e}</span><Ico n="arrowRight" className="w-3.5 h-3.5 opacity-40" /></button></li>))}
+              {l.length > 8 && <li className="text-xs opacity-60 pt-1.5">y {l.length - 8} más</li>}</ul>
+              : <div className="text-xs opacity-60 mt-1">Ninguno.</div>}
+          </div>); })}
+      </div>}
+    </div>
+  );
+}
+
+export function Tiendas({ tema }: { tema: string }) {
+  const [v, setV] = useState<'lista' | 'calor' | 'tarjetas' | 'mapa'>('lista');
+  return (
+    <main className="flex-1 px-6 pt-6 pb-16 space-y-5">
       <div className="flex items-end gap-4 flex-wrap">
-        <Cabecera ceja={`${MODULOS[modulo]} · Tiendas`} titulo={<>Todas las <span className="grad-text">tiendas</span></>} sub="Raya roja = Metro (Santo Domingo) · coral = Norte · gris = almacén." />
-        <div role="tablist" className="tabs tabs-box ml-auto">
-          {([['calor', 'Mapa de calor'], ['tarjetas', 'Tarjetas'], ['mapa', 'Mapa']] as const).map(([k, t]) => <button key={k} role="tab" aria-selected={v === k} className={`tab ${v === k ? 'tab-active' : ''}`} onClick={() => setV(k)}>{t}</button>)}
+        <Cabecera titulo="Todas las tiendas" sub="Raya roja = Santo Domingo · coral = Norte · gris = almacén." />
+        <div role="tablist" className="seg ml-auto">
+          {([['lista', 'Lista'], ['calor', 'Mapa de calor'], ['tarjetas', 'Tarjetas'], ['mapa', 'Mapa']] as const).map(([k, t]) => <button key={k} role="tab" aria-selected={v === k} className={v === k ? 'on' : ''} onClick={() => setV(k)}>{t}</button>)}
         </div>
       </div>
-      {v === 'calor' ? <Matriz soloAlertas={false} /> : v === 'tarjetas' ? <Tarjetas /> : <Suspense fallback={<div className="h-[620px] rounded-box border border-base-300 grid place-items-center"><span className="loading loading-spinner" /></div>}><MapaTiendas tema={tema} /></Suspense>}
+      {v === 'lista' ? <Lista /> : v === 'calor' ? <Matriz soloAlertas={false} /> : v === 'tarjetas' ? <Tarjetas /> : <Suspense fallback={<div className="h-[620px] rounded-box border border-base-300 grid place-items-center"><span className="loading loading-spinner" /></div>}><MapaTiendas tema={tema} /></Suspense>}
     </main>
   );
 }

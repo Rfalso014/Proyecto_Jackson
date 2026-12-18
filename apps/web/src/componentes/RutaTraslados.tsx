@@ -313,7 +313,7 @@ export function RutaTraslados({ hecho, luis }: { hecho?: (m: Traslado) => boolea
 const horaCorta = (iso: string) => new Date(iso).toLocaleString('es-DO', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 
 /** Arriba de la Ruta: si se le manda sola a Luis y cuándo fue la última vez. */
-function EstadoEnvioLuis({ luis }: { luis: EnvioLuisRuta }) {
+export function EstadoEnvioLuis({ luis }: { luis: EnvioLuisRuta }) {
   const a = luis.auto, u = luis.ultimo;
   if (luis.soloEnlace) {
     const l = luis.enlaceLeido;
@@ -338,7 +338,7 @@ function EstadoEnvioLuis({ luis }: { luis: EnvioLuisRuta }) {
 }
 
 /** «Enviar a Luis»: manda todo lo aceptado (todos los módulos). */
-function BotonLuis({ luis }: { luis: EnvioLuisRuta }) {
+export function BotonLuis({ luis }: { luis: EnvioLuisRuta }) {
   return (
     <div className="flex flex-col">
       <button className="btn btn-sm btn-success" disabled={luis.enviando || !luis.conectado} onClick={luis.enviar}

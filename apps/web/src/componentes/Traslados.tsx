@@ -7,7 +7,7 @@ import { MODULOS, type Modelo } from '@baldera/core/tipos';
 import { api } from '../api.ts';
 import { useEstado } from '../estado.ts';
 import { Cabecera } from './Resumen.tsx';
-import { RutaTraslados } from './RutaTraslados.tsx';
+import { BotonLuis, EstadoEnvioLuis, RutaTraslados } from './RutaTraslados.tsx';
 import { SinDestino, useSinDestino } from './SinDestino.tsx';
 import { useHechosLuis } from './TrasladosLuis.tsx';
 import { ChipEstado, Ico } from './ui.tsx';
@@ -40,8 +40,8 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
   const [filtroR, setFiltro] = useState<Filtro>('todos');
   const sinDestino = useSinDestino(busqueda);
   const nSinDestino = sinDestino.filter(x => !x.p.decision).length;
-  type Pestana = 'mover' | 'ruta';
-  const [pestana, setPestanaR] = useState<Pestana>(() => localStorage.getItem('traslados-pestana') === 'ruta' ? 'ruta' : 'mover');
+  type Pestana = 'mover' | 'ruta' | 'luis';   // los tres pasos: elegir, revisar la ruta y enviar a Luis
+  const [pestana, setPestanaR] = useState<Pestana>(() => { const p = localStorage.getItem('traslados-pestana'); return p === 'ruta' || p === 'luis' ? p : 'mover'; });
   const setPestana = (p: Pestana) => { setPestanaR(p); localStorage.setItem('traslados-pestana', p); };
 
   // todos los traslados con los filtros; el buscador solo cambia lo que se ve (a Luis se le manda la lista completa)
@@ -130,6 +130,7 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
     finally { setEnviando(false); qc.invalidateQueries({ queryKey: ['luis'] }); qc.invalidateQueries({ queryKey: ['aceptados'] }); qc.invalidateQueries({ queryKey: ['ruta'] }); }
   };
   const ultimo = qLuis.data?.ultimoEnvio;
+  const luisEnvio = conLuis ? { enviar: enviarALuis, enviando, conectado: !!qLuis.data?.conectado, error: qLuis.data?.error ?? null, ultimo: ultimo ?? null, total: nRuta, auto: qLuis.data?.auto, soloEnlace: !!qLuis.data?.soloEnlace, enlaceLeido: qLuis.data?.enlaceLeido ?? null } : undefined;
 
   const correo = () => {
     const hoy = new Date().toLocaleDateString('es-DO');
@@ -143,28 +144,24 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
   };
 
   return (
-    <main className="flex-1 px-6 pt-6 pb-28 space-y-5">
-      <div className="flex items-end gap-4 flex-wrap">
-        {pestana === 'mover'
-          ? <Cabecera ceja={`${MODULOS[modulo]} · Traslados`} titulo={<>Mover entre <span className="grad-text">tiendas</span></>}
-            sub="Sugerencias: primero las tiendas en quiebre, con el donante que llega más rápido. Acepta las que quieras mover y pon la cantidad." />
-          : <Cabecera ceja={`${MODULOS[modulo]} · Traslados`} titulo={<>Ruta de <span className="grad-text">traslados</span></>}
-            sub="En qué orden pasar por las tiendas para llevar lo que compras y lo que aceptaste en «Mover», con menos camino." />}
-        <div className="ml-auto flex gap-2 items-center">
-          <a className={`btn btn-ghost border border-base-300 ${movsAcc.length ? '' : 'btn-disabled'}`} href={movsAcc.length ? excel : undefined} title="Solo lo que aceptaste de este módulo"><Ico n="download" className="w-4 h-4" />Excel para Luis</a>
-          <button className="btn btn-primary" disabled={!movsAcc.length} onClick={correo} title="Solo lo que aceptaste de este módulo"><Ico n="mail" className="w-4 h-4" />Correo de traslados</button>
-        </div>
-      </div>
+    <main className="flex-1 px-6 pt-6 pb-16 space-y-5">
+      {pestana === 'mover'
+        ? <Cabecera titulo="Mover entre tiendas" sub="Primero las tiendas en quiebre, con la tienda que llega más rápido. Acepta lo que quieras mover y pon la cantidad." />
+        : pestana === 'ruta' ? <Cabecera titulo="Revisar la ruta" sub="En qué orden pasar por las tiendas para llevar lo que compras y lo que aceptaste, con menos camino." />
+        : <Cabecera titulo="Enviar a Luis" sub="Luis recibe todo lo de la ruta, de los tres módulos, y desde su web lo marca hecho." />}
 
-      <div role="tablist" className="tabs tabs-border">
-        <button role="tab" className={`tab ${pestana === 'mover' ? 'tab-active' : ''}`} onClick={() => setPestana('mover')}>Mover <span className="badge badge-sm ml-2">{movs.length}</span></button>
-        <button role="tab" className={`tab ${pestana === 'ruta' ? 'tab-active' : ''}`} onClick={() => setPestana('ruta')}><Ico n="truck" className="w-4 h-4 mr-1.5" />Ruta{nRuta > 0 && <span className="badge badge-sm badge-success ml-2" title="Lo que se lleva en la ruta, de los tres módulos: lo aceptado, lo que compras y lo que devuelves a Claro">{nRuta}</span>}</button>
-      </div>
+      <nav className="etapas" aria-label="Pasos">
+        {([['mover', 'Elegir qué mover', movsAcc.length ? `${movsAcc.length} ${movsAcc.length === 1 ? 'aceptado' : 'aceptados'} de ${movs.length}` : `${movs.length} sugeridos`],
+          ['ruta', 'Revisar la ruta', nRuta ? `${nRuta} ${nRuta === 1 ? 'cosa que llevar' : 'cosas que llevar'}` : 'todavía vacía'],
+          ['luis', 'Enviar a Luis', !conLuis ? 'Excel o correo' : qLuis.data?.soloEnlace ? 'por el Enlace para Luis' : !qLuis.data?.conectado ? 'sin conexión con Luis' : ultimo?.ok ? `enviado ${new Date(ultimo.cuando).toLocaleTimeString('es-DO', { hour: 'numeric', minute: '2-digit' })}` : 'listo para enviar']] as [Pestana, string, string][]).map(([k, t, sub], i) => (
+          <button key={k} className={`etapa ${pestana === k ? 'on' : ''}`} aria-current={pestana === k ? 'step' : undefined} onClick={() => setPestana(k)}>
+            <span className="num-e">{i + 1}</span><span className="min-w-0"><b>{t}</b><small className="block truncate">{sub}</small></span></button>))}
+      </nav>
 
       {pestana === 'mover' && <section className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         {[['Modelos a mover', modelosAMover], [nHechos ? `Sugeridos · ${nHechos} ${nHechos === 1 ? 'hecho' : 'hechos'}` : 'Sugeridos', movs.length], ['Unidades', fmt(unidades)], ['Tiempo promedio', movs.length ? fmtMin(promedio) : '—'],
           ['Aceptados (van a Luis)', movsAcc.length ? `${movsAcc.length} · ${fmt(unidadesAcc)} u.` : '0']].map(([a, b]) => (
-          <div key={a} className="rounded-box p-4 bg-base-200/60 border border-base-300"><div className="text-[11px] uppercase tracking-wider font-semibold opacity-60">{a}</div><div className="text-3xl font-extrabold num">{b}</div></div>))}
+          <div key={a} className="tarjeta p-4"><div className="text-sm font-semibold opacity-60">{a}</div><div className="cifra text-3xl mt-1">{b}</div></div>))}
       </section>}
 
       {pestana === 'mover' && <div className="flex items-center gap-3 flex-wrap">
@@ -182,8 +179,8 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
       {pestana === 'mover' && <div className="flex items-center gap-2 flex-wrap" role="group" aria-label="Qué traslados mostrar">
         <span className="text-sm opacity-70 font-semibold mr-1">Mostrar:</span>
         {([['todos', 'Todos', movs.length] as [Filtro, string, number], ...FILTROS.map(([k, t]) => [k, t, nPorTipo.get(k) ?? 0] as [Filtro, string, number]).filter(([k, , n]) => n > 0 || k === 'elegido')]).map(([k, t, n]) =>
-          <button key={k} className={`btn btn-sm rounded-full ${filtro === k ? 'btn-neutral' : 'btn-ghost border border-base-300'}`} aria-pressed={filtro === k} onClick={() => setFiltro(k)}>
-            {t}<span className={`badge badge-sm ${filtro === k ? 'bg-black/20 border-0 text-inherit' : 'badge-ghost'}`}>{n}</span></button>)}
+          <button key={k} className={`chip ${filtro === k ? 'on' : ''}`} aria-pressed={filtro === k} onClick={() => setFiltro(k)}>
+            {t}<small className="num">{n}</small></button>)}
         <span className="w-px h-6 bg-base-300 mx-1" />
         <button className={`btn btn-sm rounded-full ${filtro === 'sd' ? 'btn-warning' : 'btn-warning btn-soft'}`} aria-pressed={filtro === 'sd'} onClick={() => setFiltro('sd')}
           title="Parados que ningún traslado mueve: decide tú si van a otra tienda, al almacén o se quedan">
@@ -196,8 +193,32 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
         Sugerencias de la web de Jackson con tu reporte del ERP. Solo lo que <b>aceptas</b> entra en la Ruta y va a Luis, al Excel y al correo.
       </div>}
 
-      {pestana === 'ruta' ? <RutaTraslados hecho={esHecho}
-          luis={conLuis ? { enviar: enviarALuis, enviando, conectado: !!qLuis.data?.conectado, error: qLuis.data?.error ?? null, ultimo: ultimo ?? null, total: nRuta, auto: qLuis.data?.auto, soloEnlace: !!qLuis.data?.soloEnlace, enlaceLeido: qLuis.data?.enlaceLeido ?? null } : undefined} />
+      {pestana === 'ruta' ? <>
+          <RutaTraslados hecho={esHecho} />
+          {nRuta > 0 && <div className="flex justify-end"><button className="btn btn-primary" onClick={() => setPestana('luis')}>Seguir: enviar a Luis<Ico n="arrowRight" className="w-4 h-4" /></button></div>}
+        </>
+        : pestana === 'luis' ? (
+          <section className="grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-4 items-start">
+            <div className="tarjeta p-5 space-y-4">
+              <h2 className="font-bold text-lg">Lo que va</h2>
+              <div className="grid grid-cols-3 gap-3">
+                {[['En la ruta', fmt(nRuta), 'de los tres módulos'], [`Aceptados de ${MODULOS[modulo]}`, fmt(movsAcc.length), `${fmt(unidadesAcc)} equipos`], ['Ya hechos', fmt(nHechos), 'Luis los marcó']].map(([a, b, c]) => (
+                  <div key={a} className="rounded-2xl bg-base-200 p-3"><div className="text-xs font-semibold opacity-60">{a}</div><div className="cifra text-2xl">{b}</div><div className="text-[11px] opacity-60">{c}</div></div>))}
+              </div>
+              {luisEnvio ? <EstadoEnvioLuis luis={luisEnvio} />
+                : <div role="status" className="alert alert-soft text-sm"><Ico n="unlink" className="w-5 h-5" /><span>La web de Luis no está conectada. Puedes mandarle el Excel o el correo; para que le llegue sola, conéctala en Ajustes › Luis.</span></div>}
+              {!nRuta && <div className="text-sm opacity-70">Todavía no hay nada que enviar: acepta traslados en el paso 1.</div>}
+            </div>
+            <div className="tarjeta p-5 space-y-3">
+              <h2 className="font-bold text-lg">Enviar</h2>
+              {luisEnvio && <BotonLuis luis={luisEnvio} />}
+              <div className="flex gap-2 flex-wrap">
+                <a className={`btn btn-ghost border border-base-300 ${movsAcc.length ? '' : 'btn-disabled'}`} href={movsAcc.length ? excel : undefined} title="Solo lo que aceptaste de este módulo"><Ico n="download" className="w-4 h-4" />Bajar el Excel</a>
+                <button className="btn btn-ghost border border-base-300" disabled={!movsAcc.length} onClick={correo} title="Solo lo que aceptaste de este módulo"><Ico n="mail" className="w-4 h-4" />Preparar el correo</button>
+              </div>
+              <p className="text-xs opacity-60">El Excel y el correo llevan solo lo aceptado de {MODULOS[modulo]}. «Enviar a Luis» manda todo lo de la ruta y reemplaza lo que le enviaste antes.</p>
+            </div>
+          </section>)
         : filtro === 'sd' ? <SinDestino lista={sinDestino} />
         : filtro === 'elegido' && !nPorTipo.get('elegido') ? <div className="rounded-box border border-base-300 p-10 text-center opacity-70">Todavía no elegiste ninguno. En «Sin destino», pulsa «→ tienda» o «→ Almacén» en un parado.</div>
         : !gruposVista.length ? <div className="rounded-box border border-base-300 p-10 text-center opacity-70">No hay traslados con estos filtros.</div>

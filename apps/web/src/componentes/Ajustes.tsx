@@ -37,7 +37,7 @@ export function Ajustes() {
   const A = qA.data;
 
   return (
-    <main className="flex-1 px-6 pt-6 pb-28 space-y-5">
+    <main className="flex-1 px-6 pt-6 pb-16 space-y-5">
       <Cabecera ceja={`${MODULOS[modulo]} · Ajustes`} titulo={<>Ajustes</>} sub="Correcciones que la app recuerda: tiendas, columnas del ERP, reparto aprendido, agrupación de colores, descontinuados y sustitutos." />
 
       {/* ---- columnas del ERP ---- */}

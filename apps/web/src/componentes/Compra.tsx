@@ -3,12 +3,13 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ESTADO_HEX, ESTADO_TXT, fmt, type Calculo } from '@baldera/core/calculo';
 import { titulo } from '@baldera/core/colores';
 import { ALMACENES_CLARO, SUPLIDORES, origenPorDefecto, origenTexto } from '@baldera/core/pedido-ui';
-import { MODULOS, type Modelo } from '@baldera/core/tipos';
+import type { Modelo } from '@baldera/core/tipos';
 import { api } from '../api.ts';
 import { conOrigen, conTotal, faltaClaro, origenModelo, totalModelo, useEstado } from '../estado.ts';
 import { Ayuda, BadgeEstatus, BadgePrio, Ico } from './ui.tsx';
 import { PopFiltro, describirFiltro, filtroActivo, pasaFiltro, type FiltroCol, type Valor } from './FiltroColumna.tsx';
 import { CLAVE_ALERTAS, fechaCorta, useVencimientosLuis } from './PorVencerLuis.tsx';
+import { CoberturaBarra } from './Cobertura.tsx';
 
 const RAPIDOS: Record<string, (c: Calculo, g: Modelo, t: number, r: boolean) => boolean> = {
   Todos: () => true,
@@ -33,7 +34,7 @@ export function SelectorOrigen({ g, tam = 'select-sm' }: { g: Modelo; tam?: stri
   const val = origenModelo(g, lineas, origenPorDefecto(modulo));
   const ops = modulo === 'claro' ? Object.entries(ALMACENES_CLARO) : SUPLIDORES.map(s => [s, s] as const);
   return (
-    <select className={`select ${tam} w-36 editable`} value={val} onClick={e => e.stopPropagation()} onChange={e => setLineas(L => conOrigen(g, e.target.value, L))}
+    <select className={`select ${tam} w-32 editable`} value={val} onClick={e => e.stopPropagation()} onChange={e => setLineas(L => conOrigen(g, e.target.value, L))}
       aria-label={modulo === 'claro' ? 'Almacén Claro' : 'Suplidor'}>
       {ops.map(([k, t]) => <option key={k} value={k}>{t}</option>)}
     </select>
@@ -43,16 +44,16 @@ export function SelectorOrigen({ g, tam = 'select-sm' }: { g: Modelo; tam?: stri
 function MiniTiendas({ c }: { c: Calculo }) {
   return (
     <div className="flex items-end gap-[2px] h-7" aria-hidden>
-      {c.porTienda.filter(x => x.t.lat != null && !x.t.especial).map(x => (
-        <span key={x.i} title={`${x.t.corto}: V ${x.v} · S ${x.e} · ${ESTADO_TXT[x.estado]}`} className="w-1.5 rounded-sm"
-          style={{ height: Math.max(3, Math.min(28, 4 + x.v / Math.max(1, c.v) * 120)), background: ESTADO_HEX[x.estado] }} />
+      {c.porTienda.filter(x => x.t.lat != null && !x.t.especial).map((x, k) => (
+        <span key={x.i} title={`${x.t.corto}: V ${x.v} · S ${x.e} · ${ESTADO_TXT[x.estado]}`} className="w-1.5 rounded-sm crece-y"
+          style={{ height: Math.max(3, Math.min(28, 4 + x.v / Math.max(1, c.v) * 120)), background: ESTADO_HEX[x.estado], animationDelay: `${k * 18}ms` }} />
       ))}
     </div>
   );
 }
 
-export function Compra({ busqueda, irA }: { busqueda: string; irA: (v: string) => void }) {
-  const { modulo, modelos, ctx, lineas, setLineas, abrirModelo, an, aviso, revisados, marcarRevisado } = useEstado();
+export function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBusqueda: (t: string) => void; irA: (v: string) => void }) {
+  const { modulo, modelos, ctx, lineas, setLineas, abrirModelo, an, aviso, revisados, marcarRevisado, setCob } = useEstado();
   const qc = useQueryClient();
   const [rapidoR, setRapido] = useState('Todos');
   const [filtros, setFiltros] = useState<Partial<Record<Col, FiltroCol>>>({});
@@ -79,7 +80,7 @@ export function Compra({ busqueda, irA }: { busqueda: string; irA: (v: string) =
   const conVencer = useMemo(() => modelos.filter(({ g }) => vencerDe(g)), [modelos, vencerDe]);
   const rapido = rapidoR === 'Por vencer' && !conVencer.length ? 'Todos' : rapidoR;   // en otro módulo sin equipos por vencer vuelve a «Todos»
   const rapidos = [...Object.keys(RAPIDOS), ...(modulo === 'claro' ? ['Por vencer'] : [])];   // solo en Claro (consignación, regla de los 45 días); sin equipos así queda apagado y dice por qué
-  const TITULOS: Record<Col, string> = { nombre: 'Modelo', v: 'V', e: 'S', prioridad: 'Prioridad', estatus: 'Estatus', sugerido: 'Sugerido', comprar: 'Comprar', origen: modulo === 'claro' ? 'Almacén Claro' : 'Suplidor', desc: 'Descont.', revisado: 'Revisado' };
+  const TITULOS: Record<Col, string> = { nombre: 'Modelo', v: 'V', e: 'S', prioridad: 'Prioridad', estatus: 'Estatus', sugerido: 'Sugerido', comprar: 'Comprar', origen: modulo === 'claro' ? 'Almacén Claro' : 'Suplidor', desc: 'Desc.', revisado: 'Rev.' };
 
   /** Lo que muestra (d) y el número para ordenar o comparar (n) de cada columna. */
   const valor = useCallback((col: Col, { g, c }: { g: Modelo; c: Calculo }): Valor => {
@@ -143,24 +144,16 @@ export function Compra({ busqueda, irA }: { busqueda: string; irA: (v: string) =
 
   return (
     <main className="flex-1 px-6 pt-6 pb-28">
-      <div className="flex items-end gap-4 flex-wrap">
-        <div>
-          <div className="eyebrow text-primary">{MODULOS[modulo]} · Compra</div>
-          <h1 className="text-3xl font-extrabold tracking-tight">Compra de <span className="grad-text">{MODULOS[modulo]}</span></h1>
-          <p className="opacity-60 text-sm mt-1">
-            Período de {an.dias} días{an.desde ? ` (${fecha(an.desde)} – ${fecha(an.hasta)})` : ''} · cobertura objetivo {ctx.cob} días · {modelos.length} modelos
-          </p>
-        </div>
-      </div>
-
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-5">
-        {[['Vendidas', fmt(tot('v')), 'en el período'], ['Stock', fmt(tot('e')), 'todas las tiendas'], ['Sugerido comprar', fmt(tot('sugerido')), 'unidades']].map(([a, b, s]) => (
-          <div key={a} className="rounded-box p-4 bg-base-200/60 border border-base-300">
-            <div className="text-[11px] uppercase tracking-wider font-semibold opacity-60">{a}</div><div className="text-3xl font-extrabold num">{b}</div><div className="text-xs opacity-60">{s}</div>
+      <h1 className="sr-only">Comprar</h1>
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {[['Vendidas', fmt(tot('v')), `en ${an.dias} días${an.desde ? `, del ${fecha(an.desde)} al ${fecha(an.hasta)}` : ''}`], ['Stock', fmt(tot('e')), 'en todas las tiendas'],
+          ['Sugerido comprar', fmt(tot('sugerido')), `${tot('sugerido') === 1 ? 'unidad' : 'unidades'} · ${modelos.filter(m => m.c.prioridad === 'Urge').length || 'ningún'} ${modelos.filter(m => m.c.prioridad === 'Urge').length === 1 ? 'modelo urge' : 'modelos urgen'}`]].map(([a, b, sub]) => (
+          <div key={a} className="tarjeta p-4">
+            <div className="text-sm font-semibold opacity-60">{a}</div><div className="cifra text-3xl mt-1">{b}</div><div className="text-xs opacity-60 mt-0.5">{sub}</div>
           </div>))}
-        <div className="rounded-box p-4 grad text-white shadow-lg shadow-primary/20">
-          <div className="text-[11px] uppercase tracking-wider font-semibold">En tu pedido</div><div className="text-3xl font-extrabold num">{fmt(enPedido)}</div>
-          <div className="text-xs opacity-90">{new Set(Object.keys(lineas).map(cod => modelos.find(m => m.g.variantes.some(v => v.codigo === cod))?.g.id)).size} modelos</div>
+        <div className="rounded-[1.25rem] p-4 grad text-white shadow-lg shadow-primary/25">
+          <div className="text-sm font-semibold opacity-90">En tu pedido</div><div className="cifra text-3xl mt-1">{fmt(enPedido)}</div>
+          <div className="text-xs opacity-90 mt-0.5">{(() => { const n = new Set(Object.keys(lineas).map(cod => modelos.find(m => m.g.variantes.some(v => v.codigo === cod))?.g.id)).size; return `${n} ${n === 1 ? 'modelo' : 'modelos'}`; })()}</div>
         </div>
       </section>
 
@@ -183,38 +176,44 @@ export function Compra({ busqueda, irA }: { busqueda: string; irA: (v: string) =
             const m = modelos.find(x => x.g.variantes.some(v => v.codigo === c)); return m ? titulo(m.g.nombre) : c; }).join(', ')}{an.vendidosSinExistencia.length > 6 ? '…' : ''}</span>
         </div>)}
 
-      <div className="bg-base-100 rounded-box border border-base-300 mt-5">
-        <div className="px-4 py-2.5 border-b border-base-300 sticky top-16 bg-base-100 rounded-t-box z-20">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="opacity-60" title="Usa el ▾ de cada columna para ordenar y filtrar"><Ico n="filter" className="w-4 h-4" /></span>
-            {rapidos.filter(k => usaDesc || k !== 'Descontinuados').map(k =>
-              <button key={k} onClick={() => setRapido(k)} disabled={k === 'Por vencer' && !conVencer.length}
+      <div className="tarjeta mt-5">
+        <div className="px-4 pt-3 pb-3 border-b border-base-300 sticky top-16 bg-base-100 rounded-t-[1.25rem] z-20 space-y-3">
+          <div className="desliza" role="group" aria-label="Ver">
+            {rapidos.filter(k => usaDesc || k !== 'Descontinuados').map(k => {
+              const n = k === 'Por vencer' ? conVencer.length : modelos.filter(({ g, c }) => (RAPIDOS[k] ?? RAPIDOS.Todos)(c, g, totalModelo(g, lineas), revisados.has(g.id))).length;
+              return <button key={k} onClick={() => setRapido(k)} disabled={k === 'Por vencer' && !conVencer.length} aria-pressed={rapido === k}
                 title={k === 'Por vencer' ? (conVencer.length ? 'Modelos con equipos vencidos o por vencer en las tiendas (reporte de consignación de Luis)' : !venc.conectado ? 'Sin conexión con la web de Luis' : 'Ningún modelo de este módulo tiene equipos vencidos o por vencer: el reporte de consignación de Luis no trae estos artículos') : undefined}
-                className={`btn btn-xs rounded-full ${rapido === k ? 'btn-primary' : 'btn-ghost'} ${k === 'Por vencer' && rapido !== k && conVencer.length ? 'text-error' : ''}`}>{k}{k === 'Por vencer' ? ` (${conVencer.length})` : ''}</button>)}
-            <div className="ml-auto flex items-center gap-2 text-xs" title="Modelos que ya miraste en este pedido">
-              <span className="opacity-70">Revisados <b className="num">{modelos.filter(m => revisados.has(m.g.id)).length}</b> de {modelos.length}</span>
-              <div className="w-24 h-1.5 rounded-full bg-base-300 overflow-hidden"><i className="block h-full bg-success" style={{ width: `${modelos.length ? modelos.filter(m => revisados.has(m.g.id)).length / modelos.length * 100 : 0}%` }} /></div>
-            </div>
-            <span className="text-xs opacity-60">{lista.length} de {modelos.length} modelos · {(['quiebre', 'porq', 'ok', 'parado'] as const).map(k =>
-              <span key={k} className="ml-2 inline-flex items-center gap-1"><i className="swatch" style={{ background: ESTADO_HEX[k] }} />{ESTADO_TXT[k]}</span>)}</span>
+                className={`chip ${rapido === k ? 'on' : ''} ${k === 'Por vencer' && rapido !== k && conVencer.length ? 'text-error' : ''}`}>{k}{n ? <small className="num">{n}</small> : null}</button>; })}
           </div>
-          {activos.length > 0 && <div className="flex flex-wrap gap-1.5 mt-2">
+          <div className="flex items-center gap-3 flex-wrap">
+            <label className="input input-sm w-64"><Ico n="search" className="w-4 h-4 opacity-50" /><input type="search" placeholder="Buscar modelo o código…" value={busqueda} onChange={e => setBusqueda(e.target.value)} /></label>
+            <CoberturaBarra cob={ctx.cob} setCob={setCob} />
+            <span className="text-xs opacity-60 hidden xl:inline">{lista.length} de {modelos.length} modelos · {(['quiebre', 'porq', 'ok', 'parado'] as const).map(k =>
+              <span key={k} className="ml-2 inline-flex items-center gap-1"><i className="swatch" style={{ background: ESTADO_HEX[k] }} />{ESTADO_TXT[k]}</span>)}</span>
+            <div className="ml-auto flex items-center gap-2 text-xs" title="Modelos que ya miraste en este pedido">
+              <span className="opacity-70"><b className="num">{modelos.filter(m => revisados.has(m.g.id)).length}</b> de {modelos.length} revisados</span>
+              <div className="w-28 h-1.5 rounded-full bg-base-300 overflow-hidden"><i className="block h-full bg-success transition-[width] duration-500" style={{ width: `${modelos.length ? modelos.filter(m => revisados.has(m.g.id)).length / modelos.length * 100 : 0}%` }} /></div>
+            </div>
+          </div>
+          {activos.length > 0 && <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs opacity-60 mr-1">Filtros puestos:</span>
             {activos.map(([t, quitar]) => <span key={t} className="badge badge-primary badge-soft gap-1 py-3">{t}<button onClick={quitar} aria-label={`Quitar filtro ${t}`} className="opacity-70 hover:opacity-100"><Ico n="x" className="w-3 h-3" /></button></span>)}
-            <button className="btn btn-ghost btn-xs" onClick={limpiarTodo}>Limpiar todo</button>
+            <button className="btn btn-ghost btn-xs" onClick={limpiarTodo}>Quitar todos</button>
           </div>}
         </div>
-        <table className="table [&_th]:px-2 [&_td]:px-2">
+        <div className="overflow-x-auto fino">
+        <table className="table [&_th]:px-1.5 [&_td]:px-1.5 [&_th]:text-xs [&_th]:whitespace-nowrap">
           <thead><tr>
             <Th k="nombre" /><Th k="v" alinear="right"><Ayuda k="V">V</Ayuda></Th><Th k="e" alinear="right"><Ayuda k="S">S</Ayuda></Th>
             <Th k="prioridad"><Ayuda k="prioridad">Prioridad</Ayuda></Th><Th k="estatus"><Ayuda k="estatus">Estatus</Ayuda></Th>
-            <th><Ayuda k="tiendas">Tiendas</Ayuda></th><Th k="sugerido" alinear="right"><Ayuda k="sugerido">Sugerido</Ayuda></Th>
+            <th><Ayuda k="tiendas">Tiendas</Ayuda></th><Th k="sugerido" alinear="right"><Ayuda k="sugerido">Sug.</Ayuda></Th>
             <Th k="comprar"><Ayuda k="comprar">Comprar</Ayuda></Th><Th k="origen"><Ayuda k="suplidor">{TITULOS.origen}</Ayuda></Th>
-            {usaDesc && <Th k="desc" alinear="center"><Ayuda k="descont" der>Descont.</Ayuda></Th>}<Th k="revisado" alinear="center"><Ayuda k="revisado" der>Revisado</Ayuda></Th></tr></thead>
+            {usaDesc && <Th k="desc" alinear="center"><Ayuda k="descont" der>Desc.</Ayuda></Th>}<Th k="revisado" alinear="center"><Ayuda k="revisado" der>Rev.</Ayuda></Th></tr></thead>
           <tbody>
             {lista.map(({ g, c }) => {
               const t = totalModelo(g, lineas);
               return (
-                <tr key={g.id} className={`cursor-pointer hover:bg-base-200/60 ${t ? 'bg-primary/5' : ''} ${revisados.has(g.id) && !t ? 'opacity-70' : ''}`} onClick={() => abrirModelo(g.id)}>
+                <tr key={g.id} className={`cursor-pointer hover:bg-base-200/60 ${t ? 'bg-primary/5 shadow-[inset_3px_0_0_var(--color-primary)]' : ''} ${revisados.has(g.id) && !t ? 'opacity-70' : ''}`} onClick={() => abrirModelo(g.id)}>
                   <td>
                     <div className={`font-semibold ${g.descontinuado ? 'line-through decoration-1 opacity-60' : ''}`}>{titulo(g.nombre)}</div>
                     <div className="flex items-center gap-1.5 mt-1">
@@ -255,6 +254,7 @@ export function Compra({ busqueda, irA }: { busqueda: string; irA: (v: string) =
             })}
           </tbody>
         </table>
+        </div>
         {!lista.length && <div className="p-10 text-center opacity-60">No hay modelos con estos filtros. <button className="btn btn-link btn-sm" onClick={() => { limpiarTodo(); setRapido('Todos'); }}>Quitar filtros</button></div>}
       </div>
       {abierto && <PopFiltro key={abierto.col} titulo={TITULOS[abierto.col]} numerico={NUMERICAS.has(abierto.col)} ancla={abierto.ancla}

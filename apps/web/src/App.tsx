@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { calcModelo, conCantidadesTraslado, conDecisionesParado, conPerfil, conSustitutos, crearFnRuta } from '@baldera/core/calculo';
+import { calcModelo, conCantidadesTraslado, conDecisionesParado, conPerfil, conSustitutos, crearFnRuta, todosLosTraslados } from '@baldera/core/calculo';
 import { MODULOS, type LineaPedido, type Modulo } from '@baldera/core/tipos';
 import { cambioDeSesion } from './sesion.ts';
 import { api, type Sesion } from './api.ts';
@@ -27,9 +27,9 @@ const PrimerosPasos = lazy(() => import('./componentes/PrimerosPasos.tsx').then(
 const VentanaReportes = lazy(() => import('./componentes/VentanaReportes.tsx').then(m => ({ default: m.VentanaReportes })));
 
 type Vista = 'resumen' | 'compra' | 'traslados' | 'tiendas' | 'alertas' | 'precios' | 'historico' | 'archivos' | 'ajustes';
-const VISTAS: [string, string, Vista][] = [['chart', 'Resumen', 'resumen'], ['cart', 'Compra', 'compra'], ['truck', 'Traslados', 'traslados'], ['store', 'Tiendas', 'tiendas'], ['alert', 'Alertas', 'alertas'], ['tag', 'Precios', 'precios'], ['clock', 'Histórico', 'historico'], ['download', 'Bot ERP', 'archivos'], ['gear', 'Ajustes', 'ajustes']];
-/* El menú en tres grupos, con el nombre debajo de cada ícono: lo del día, para mirar y los datos */
-const GRUPOS: { vistas: Vista[]; abajo?: boolean }[] = [{ vistas: ['resumen', 'compra', 'traslados'] }, { vistas: ['tiendas', 'alertas', 'precios', 'historico'] }, { vistas: ['archivos', 'ajustes'], abajo: true }];
+const VISTAS: [string, string, Vista][] = [['home', 'Inicio', 'resumen'], ['cart', 'Comprar', 'compra'], ['truck', 'Mover', 'traslados'], ['store', 'Tiendas', 'tiendas'], ['alert', 'Alertas', 'alertas'], ['tag', 'Precios', 'precios'], ['clock', 'Histórico', 'historico'], ['download', 'Reportes del ERP', 'archivos'], ['gear', 'Ajustes', 'ajustes']];
+/* El menú en dos grupos: lo del día a día y lo que se consulta. Los reportes, ajustes y tu usuario van abajo. */
+const GRUPOS: { titulo: string; vistas: Vista[] }[] = [{ titulo: 'El día a día', vistas: ['resumen', 'compra', 'traslados', 'tiendas'] }, { titulo: 'Para consultar', vistas: ['alertas', 'precios', 'historico'] }];
 const PARA: Record<Vista, string> = {
   resumen: 'Cómo está el módulo', compra: 'Qué comprar y cuánto', traslados: 'Qué mover entre tiendas', tiendas: 'Cada tienda en el mapa', alertas: 'Lo que hay que mirar ya',
   precios: 'Tus precios contra los suplidores', historico: 'Envíos, ventas y quiebres por mes', archivos: 'El bot que baja los reportes del ERP', ajustes: 'Tiendas, columnas y colores',
@@ -56,6 +56,17 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
   useEffect(() => { const f = () => setPrimeros(true); addEventListener('abrir-primeros-pasos', f); return () => removeEventListener('abrir-primeros-pasos', f); }, []);
   const [correo, setCorreo] = useState<{ asunto: string; cuerpo: string } | null>(null);
   const [miClave, setMiClave] = useState(false);
+  const [corto, setCorto] = useState(() => localStorage.getItem('ac_menu') === 'corto');   // menú lateral solo con íconos
+  useEffect(() => { localStorage.setItem('ac_menu', corto ? 'corto' : 'largo'); }, [corto]);
+  const [menuYo, setMenuYo] = useState(false);
+  const yoRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menuYo) return;
+    const fuera = (e: MouseEvent) => { if (!yoRef.current?.contains(e.target as Node)) setMenuYo(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuYo(false); };
+    addEventListener('mousedown', fuera); addEventListener('keydown', esc);
+    return () => { removeEventListener('mousedown', fuera); removeEventListener('keydown', esc); };
+  }, [menuYo]);
   const [avisos, setAvisos] = useState<{ id: number; t: string; k: string }[]>([]);
   const aviso = useCallback((t: string, k: string = 'info') => { const id = Date.now() + Math.random(); setAvisos(a => [...a, { id, t, k }]); setTimeout(() => setAvisos(a => a.filter(x => x.id !== id)), 3500); }, []);
 
@@ -135,43 +146,76 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
     await qc.invalidateQueries({ queryKey: ['pedido', modulo] }); setVentana(null); aviso('Pedido cerrado. Empiezas uno nuevo.', 'success');
   };
   const g = sel && an ? an.modelos.find(m => m.id === sel) : null;
+  /* números del menú: lo que espera en cada sección */
+  const cuentas = useMemo(() => {
+    if (!estado || !estado.an.cargaId) return {} as Partial<Record<Vista, number>>;
+    const { modelos: ms, ctx: cx } = estado;
+    const urge = ms.filter(x => x.c.prioridad === 'Urge').length;
+    const movs = todosLosTraslados(cx, ms.map(x => x.g), estado.lineas, true).reduce((a, x) => a + x.moves.length, 0);
+    const tiendasCero = cx.tiendas.filter((t, i) => t.activa && !t.especial && t.zona !== 'Almacén' && ms.some(x => x.c.porTienda[i]?.estado === 'quiebre')).length;
+    return { compra: urge, traslados: movs, tiendas: tiendasCero } as Partial<Record<Vista, number>>;
+  }, [estado]);
+  const salir = async () => { setMenuYo(false); await api.logout().catch(() => null); await cambioDeSesion(qc); };
+  const irVista = (v: Vista) => { setVista(v); setSel(null); };
+  const fechaDatos = an?.creado ? new Date(an.creado).toLocaleDateString('es-DO', { day: 'numeric', month: 'short' }) : null;
+  const nuevos = hayNuevos(qNuevos.data);
+  const conBusqueda = vista === 'traslados';
 
   return (
     <div className="flex">
-      <aside className="riel w-[84px] shrink-0 h-screen sticky top-0 grad text-white flex flex-col items-center py-3 z-30 overflow-y-auto">
-        <img src="/icono-blanco.png" alt="Baldera" className="w-9 mb-3" />
-        <nav aria-label="Secciones" className="flex flex-col items-center flex-1 w-full">
-          {GRUPOS.map((g, k) => (
-            <div key={k} className={`flex flex-col items-center gap-1 w-full ${g.abajo ? 'mt-auto' : ''}`}>
-              {k > 0 && !g.abajo && <div className="w-9 h-px bg-white/30 my-1.5" aria-hidden />}
-              {g.vistas.filter(v => !(soloLectura && v === 'ajustes')).map(v => { const [i, t] = VISTAS.find(x => x[2] === v)!; return (
-                <a key={v} href={`#${v}`} onClick={e => { e.preventDefault(); setVista(v); setSel(null); }} title={PARA[v]}
-                  className={`w-[72px] py-1.5 flex flex-col items-center gap-0.5 rounded-xl cursor-pointer transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-white ${vista === v ? 'bg-white text-primary shadow-lg' : 'text-white/90 hover:bg-white/15'}`}
-                  aria-current={vista === v ? 'page' : undefined}>
-                  <span className="relative"><Ico n={i} />{v === 'archivos' && hayNuevos(qNuevos.data) && <span className="absolute -top-1 -right-1.5 w-2.5 h-2.5 rounded-full bg-success ring-2 ring-white" aria-label="Hay datos nuevos" />}</span>
-                  <span className="text-[11px] font-semibold leading-tight">{t}</span></a>); })}
-            </div>))}
-        </nav>
+      <aside className={`lateral ${corto ? 'corto' : ''}`} aria-label="Menú">
+        <div className="caja">
+          <div className="marca">
+            <img src="/logo-color.png" alt="Baldera" className="logo-largo solo-claro" />
+            <img src="/logo-blanco.png" alt="Baldera" className="logo-largo solo-oscuro" />
+            <img src="/icono-color.png" alt="Baldera" className="logo-corto" />
+            <button className="btn btn-ghost btn-sm btn-square" onClick={() => setCorto(c => !c)} aria-label={corto ? 'Abrir el menú' : 'Cerrar el menú'} title={corto ? 'Abrir el menú' : 'Dejar solo los íconos'}>
+              <Ico n="panel" className="w-5 h-5" /></button>
+          </div>
+          <nav aria-label="Secciones" className="flex-1 overflow-y-auto fino -mx-1 px-1">
+            {GRUPOS.map(gr => (
+              <div key={gr.titulo}>
+                <div className="grupo">{gr.titulo}</div>
+                {gr.vistas.map(v => { const [i, t] = VISTAS.find(x => x[2] === v)!; const n = cuentas[v]; return (
+                  <a key={v} href={`#${v}`} onClick={e => { e.preventDefault(); irVista(v); }} title={corto ? `${t}: ${PARA[v]}` : PARA[v]}
+                    className={`ir ${vista === v ? 'activa' : ''}`} aria-current={vista === v ? 'page' : undefined}>
+                    <Ico n={i} /><span className="txt">{t}</span>{n ? <span className="cuenta" aria-label={`${n} pendientes`}>{n}</span> : null}</a>); })}
+              </div>))}
+          </nav>
+          <div className="flex flex-col gap-1.5 pt-2">
+            {!soloLectura && <button className={`datos ${nuevos ? 'nuevo' : ''} ${vista === 'archivos' ? 'ring-2 ring-primary' : ''}`} onClick={() => irVista('archivos')} title="Reportes del ERP: el bot que los baja y los archivos">
+              <span className="punto" style={an?.cargaId || nuevos ? undefined : { background: 'var(--color-warning)', boxShadow: 'none' }} />
+              <span className="txt">{nuevos ? <><b>Hay reportes nuevos</b>Toca para verlos</> : an?.cargaId ? <><b>Datos al día</b>Reportes del {fechaDatos}</> : <><b>Sin reportes</b>Toca para cargarlos</>}</span></button>}
+            {!soloLectura && <a href="#ajustes" onClick={e => { e.preventDefault(); irVista('ajustes'); }} className={`ir ${vista === 'ajustes' ? 'activa' : ''}`} title={PARA.ajustes}
+              aria-current={vista === 'ajustes' ? 'page' : undefined}><Ico n="gear" /><span className="txt">Ajustes</span></a>}
+            {usuario && <div className="yo" ref={yoRef}>
+              <button className="flex items-center gap-2 min-w-0 text-left rounded-xl" onClick={() => setMenuYo(m => !m)} aria-expanded={menuYo} aria-haspopup="menu" title="Tu usuario">
+                <span className="avatar">{usuario.nombre.slice(0, 1).toUpperCase()}</span>
+                <span className="txt min-w-0"><b className="block text-sm truncate">{usuario.nombre.split(' ')[0]}</b><span className="block text-xs opacity-60">{usuario.rol === 'almacen' ? 'Almacén' : 'Comprador'}</span></span>
+              </button>
+              <button className="salir" onClick={salir} title="Salir para entrar con otro usuario"><Ico n="logout" className="w-4 h-4" /><span className="txt">Salir</span></button>
+              {menuYo && <ul role="menu" className="menu-yo menu bg-base-100 border border-base-300 rounded-box p-2 shadow-xl z-40">
+                <li className="menu-title">{usuario.nombre} · {usuario.rol === 'almacen' ? 'almacén (solo consulta)' : 'comprador'}</li>
+                <li><button role="menuitem" onClick={salir}><Ico n="users" className="w-4 h-4" />Cambiar de usuario</button></li>
+                <li><button role="menuitem" onClick={() => { setMenuYo(false); setMiClave(true); }}><Ico n="key" className="w-4 h-4" />Cambiar mi contraseña</button></li>
+                {!soloLectura && <li><a role="menuitem" href="/grabar-remoto" target="_blank" rel="noopener" onClick={() => setMenuYo(false)}><Ico n="record" className="w-4 h-4" />Grabar reporte del ERP (desde cualquier PC)</a></li>}
+              </ul>}
+            </div>}
+          </div>
+        </div>
       </aside>
 
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
-        <header className="sticky top-0 z-20 bg-base-100/90 backdrop-blur border-b border-base-300 px-6 h-16 flex items-center gap-4">
-          <div role="tablist" className="tabs tabs-box">
-            {(Object.keys(MODULOS) as Modulo[]).map(m => <button key={m} role="tab" aria-selected={modulo === m} onClick={() => { setModulo(m); setSel(null); }} className={`tab ${modulo === m ? 'tab-active font-semibold' : ''}`}>{MODULOS[m]}</button>)}
+        <header className="sticky top-0 z-20 bg-base-100/80 backdrop-blur-md px-6 h-16 flex items-center gap-3 border-b border-base-300/70">
+          <div className="min-w-0"><div className="font-bold text-[15px] leading-tight truncate">{VISTAS.find(x => x[2] === vista)?.[1]}</div><div className="text-xs opacity-60 truncate">{PARA[vista]}</div></div>
+          <div role="tablist" aria-label="Módulo" className="seg ml-auto">
+            {(Object.keys(MODULOS) as Modulo[]).map(m => <button key={m} role="tab" aria-selected={modulo === m} onClick={() => { setModulo(m); setSel(null); }} className={modulo === m ? 'on' : ''}>{MODULOS[m]}</button>)}
           </div>
-          <label className="input input-sm ml-auto w-64"><Ico n="search" className="w-4 h-4 opacity-50" /><input type="search" placeholder="Buscar modelo o código…" value={busqueda} onChange={e => setBusqueda(e.target.value)} /></label>
-          <CoberturaBarra cob={cob} setCob={setCob} />
+          {conBusqueda && <label className="input input-sm w-56"><Ico n="search" className="w-4 h-4 opacity-50" /><input type="search" placeholder="Buscar modelo o código…" value={busqueda} onChange={e => setBusqueda(e.target.value)} /></label>}
+          {conBusqueda && <CoberturaBarra cob={cob} setCob={setCob} />}
           {!soloLectura && <button className="btn btn-sm btn-ghost border border-base-300" onClick={() => setReportes(true)} title="Bajar los reportes con el bot o importarlos a mano"><Ico n="list" className="w-4 h-4" />Reportes</button>}
-          <button className="btn btn-sm btn-circle btn-ghost" onClick={() => setTema(t => t === 'baldera' ? 'baldera-noche' : 'baldera')} aria-label="Cambiar modo claro u oscuro">
+          <button className="btn btn-sm btn-circle btn-ghost" onClick={() => setTema(t => t === 'baldera' ? 'baldera-noche' : 'baldera')} aria-label="Cambiar modo claro u oscuro" title={tema === 'baldera' ? 'Modo oscuro' : 'Modo claro'}>
             <Ico n={tema === 'baldera' ? 'moon' : 'sun'} className="w-4 h-4" /></button>
-          {usuario && <div className="dropdown dropdown-end">
-            <button tabIndex={0} className="btn btn-sm btn-ghost gap-2"><span className="w-7 h-7 rounded-full grad text-white grid place-items-center text-xs font-bold">{usuario.nombre.slice(0, 1).toUpperCase()}</span>{usuario.nombre.split(' ')[0]}</button>
-            <ul tabIndex={0} className="dropdown-content menu bg-base-100 border border-base-300 rounded-box z-30 w-56 p-2 shadow-xl">
-              <li className="menu-title">{usuario.nombre} · {usuario.rol === 'almacen' ? 'almacén (solo consulta)' : 'comprador'}</li>
-              <li><button onClick={() => setMiClave(true)}>Cambiar mi contraseña</button></li>
-              {!soloLectura && <li><a href="/grabar-remoto" target="_blank" rel="noopener">Grabar reporte del ERP (desde cualquier PC)</a></li>}
-              <li><button onClick={async () => { await api.logout().catch(() => null); await cambioDeSesion(qc); }}>Salir</button></li>
-            </ul></div>}
         </header>
 
         {miClave && <CambiarMiClave aviso={aviso} onCerrar={() => setMiClave(false)} />}
@@ -198,13 +242,13 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
                 : vista === 'archivos' ? <Archivos />
                 : vista === 'ajustes' ? <Ajustes />
                 : vista === 'historico' ? <Historico modulo={modulo} cargaVista={cargaVista} verCarga={id => { setCargaVista(id); if (id) setVista('resumen'); }} cob={cob} />
-                : <Compra busqueda={busqueda} irA={v => setVista(v as Vista)} />}
+                : <Compra busqueda={busqueda} setBusqueda={setBusqueda} irA={v => setVista(v as Vista)} />}
               </Suspense>
             </Ctx.Provider>}
 
-        {estado && an?.cargaId && (
-          <div className="fixed bottom-0 left-[84px] right-0 z-20 border-t border-base-300 bg-base-100/95 backdrop-blur px-6 py-3 flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl grad grid place-items-center text-white"><Ico n="cart" /></div>
+        {estado && an?.cargaId && vista === 'compra' && (
+          <div className="pedido-bar">
+            <div className="w-10 h-10 rounded-xl grad grid place-items-center text-white shrink-0"><Ico n="cart" /></div>
             <div>
               <div className="font-bold">{totalPed ? `Pedido: ${totalPed} unidades · ${Object.keys(lineas).length} línea(s)` : 'Pedido vacío'}</div>
               <div className="text-xs opacity-60">{totalPed ? 'Se guarda solo. Revisa el reparto antes de enviar.' : 'Escribe cantidades en la columna “Comprar”.'}</div>

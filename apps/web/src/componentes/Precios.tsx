@@ -181,7 +181,6 @@ export function Precios() {
   const [f, setF] = useState({ q: '', marca: '', tipos: [] as string[], redes: [] as string[], soloSup: true, vista: 'todos' as Vista, orden: 'ahorro' as 'ahorro' | 'contra' | 'nombre' | 'precio' | 'cambio', cambio: 'todos' as 'todos' | 'bajo' | 'subio' | 'nuevo' });
   const [sel, setSel] = useState<number[]>([]);   // suplidores elegidos (vacío = todos)
   const [abierto, setAbierto] = useState<string | null>(null);
-  const [masFiltros, setMasFiltros] = useState(false);   // tipo, red, orden…: escondidos hasta que se pidan
   const d = q.data;
   const { equipos, porEquipo, revisar, fuera, equipoDe, sinLista } = useMemo(() => resolverPrecios(d), [d]);
   const fuentes = d?.fuentes ?? [];
@@ -344,7 +343,7 @@ export function Precios() {
     : !x ? <div className="text-[10px] opacity-50">{antesModo === 'anterior' ? 'sin cambios' : 'no estaba'}</div>
     : Math.abs(actual - x.precio) < 0.5 ? <div className="text-[10px] opacity-50" title={`Igual que el ${diaCorto(x.fecha)}`}>igual</div>
     : <div className="text-[10px] leading-tight mt-0.5" title={`${rd(x.precio)} el ${diaCorto(x.fecha)}`}><span className="opacity-60 whitespace-nowrap">{rd(x.precio)} · {diaCorto(x.fecha)}</span><br /><Diferencia dif={actual - x.precio} chico /></div>;
-  const chip = (on: boolean) => `btn btn-xs rounded-full ${on ? 'btn-primary' : 'btn-ghost border border-base-300'}`;
+  const chip = (on: boolean) => `chip ${on ? 'on' : ''}`;
   const vsLista = (p: number, mio: number) => { const v = (p - mio) / mio * 100; return <span className={`text-[10px] ${v < 0 ? 'text-success' : v > 0 ? 'text-error' : 'opacity-60'}`}>{pct(v)}</span>; };
 
   if (q.isLoading) return <main className="flex-1 px-6 pt-6"><Cargando /></main>;
@@ -387,11 +386,11 @@ export function Precios() {
   const hoy = new Date().toISOString().slice(0, 10);
 
   return (
-    <main className="flex-1 px-6 pt-6 pb-28 space-y-4">
+    <main className="flex-1 px-6 pt-6 pb-16 space-y-4">
       {/* ---- cabecera: título, cómo está todo en una línea y 2 botones ---- */}
       <div className="flex items-end gap-4 flex-wrap">
         <div className="min-w-0">
-          <Cabecera ceja={`${MODULOS[modulo]} · Precios`} titulo={<>Comparativa de <span className="grad-text">precios</span></>} />
+          <Cabecera titulo="Comparativa de precios" />
           <div className="flex gap-x-4 gap-y-1 flex-wrap text-sm opacity-75 mt-1.5">
             <span className="inline-flex items-center gap-1.5"><span className={`w-2 h-2 rounded-full ${d?.lista ? 'bg-success' : 'bg-warning'}`} />
               {d?.lista ? `Tu lista del ERP: ${hace(d.lista.creado)} · ${nArticulos} artículos` : 'Tu lista del ERP no está cargada'}</span>
@@ -441,59 +440,53 @@ export function Precios() {
             <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(230px, 1fr))` }}>
               {resumen.map(x => (
                 <button key={x.c.id} onClick={() => setSel(s => s.length === 1 && s[0] === x.c.id ? [] : [x.c.id])} aria-pressed={sel.length === 1 && sel[0] === x.c.id}
-                  className={`rounded-box bg-base-100 border p-4 text-left cursor-pointer transition-colors duration-200 hover:border-primary ${sel.length === 1 && sel[0] === x.c.id ? 'border-2 border-primary' : 'border-base-300'}`}>
+                  className={`tarjeta p-4 text-left cursor-pointer transition-shadow duration-200 hover:shadow-[var(--sombra),0_0_0_1.5px_var(--color-base-300)] ${sel.length === 1 && sel[0] === x.c.id ? '!shadow-[var(--sombra),0_0_0_2px_var(--color-primary)]' : ''}`}>
                   <div className="flex items-center gap-2"><span className="opacity-60 shrink-0"><Ico n={x.c.tipo === 'foto' ? 'camera' : 'link'} className="w-4 h-4" /></span><b className="truncate">{x.c.nombre}</b>
                     {x.c.id === mejorSup && <span className="badge badge-success badge-sm">Mejor precio</span>}{x.c.id === peorSup && <span className="badge badge-error badge-soft badge-sm">Más caro</span>}</div>
-                  <div className={`text-3xl font-extrabold num mt-1 ${x.prom == null ? '' : x.prom < 0 ? 'text-success' : 'text-error'}`}>{x.prom == null ? '—' : pct(x.prom)}</div>
+                  <div className={`cifra text-3xl mt-1 ${x.prom == null ? '' : x.prom < 0 ? 'text-success' : 'text-error'}`}>{x.prom == null ? '—' : pct(x.prom)}</div>
                   <div className="text-xs opacity-70">{x.prom == null ? '' : `${x.prom < 0 ? 'más barato' : 'más caro'} que ${sinLista ? 'los demás' : 'tu lista'}, en promedio`}</div>
                   <div className="text-xs opacity-80 mt-2"><b className="num">{x.n}</b> equipos{resumen.length > 1 ? <> · el más barato en <b className="text-success num">{x.gana}</b></> : <> · <span className="text-success">{x.baratos} más baratos</span> · <span className="text-error">{x.caros} más caros</span></>}</div>
+                  {resumen.length > 1 && x.n > 0 && <div className="h-1.5 rounded-full bg-base-200 mt-2 overflow-hidden" aria-hidden><i className="block h-full rounded-full bg-success crece-x" style={{ width: `${x.gana / x.n * 100}%` }} /></div>}
                 </button>))}
             </div>
           </section>}
 
           {/* ---- tabla ---- */}
-          <section className="rounded-box bg-base-100 border border-base-300">
+          <section className="tarjeta">
             <div className="p-4 border-b border-base-300 space-y-3">
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-3 flex-wrap">
                 <label className="input input-sm w-64"><Ico n="search" className="w-4 h-4 opacity-50" /><input type="search" placeholder="Buscar equipo o código…" value={f.q} onChange={e => setF(p => ({ ...p, q: e.target.value }))} /></label>
-                <select className="select select-sm w-44" value={f.marca} onChange={e => setF(p => ({ ...p, marca: e.target.value }))} aria-label="Marca"><option value="">Todas las marcas</option>{marcas.map(m => <option key={m}>{m}</option>)}</select>
-                {!sinLista && <div className="join">{([['todos', 'Todos'], ['barato', 'Hay uno más barato'], ['caro', 'Todos más caros']] as const).map(([k, t]) =>
-                  <button key={k} className={`btn btn-sm join-item ${f.vista === k ? 'btn-primary' : ''}`} onClick={() => setF(p => ({ ...p, vista: k }))}>{t}</button>)}</div>}
-                <button className={`btn btn-sm ml-auto ${masFiltros || f.tipos.length || f.redes.length || f.orden !== 'ahorro' || !f.soloSup ? 'btn-active' : 'btn-ghost border border-base-300'}`}
-                  aria-expanded={masFiltros} onClick={() => setMasFiltros(m => !m)}><Ico n="filter" className="w-4 h-4" />Más filtros{f.tipos.length + f.redes.length > 0 ? ` (${f.tipos.length + f.redes.length})` : ''}</button>
-              </div>
-              {/* cambios de precio: comparar con antes */}
-              <div className={`flex items-center gap-2 flex-wrap rounded-box px-3 py-2 ${antesModo ? 'bg-primary/10 border border-primary/30' : 'bg-base-200/50'}`}>
-                <Ico n="clock" className="w-4 h-4 opacity-70" /><span className="text-sm font-semibold">Cambios de precio</span>
-                <select className="select select-sm w-64" value={antesModo} aria-label="Comparar con los precios de antes"
-                  onChange={e => { const v = e.target.value; setAntesModo(v); setF(p => ({ ...p, cambio: 'todos', orden: v ? 'cambio' : p.orden === 'cambio' ? 'ahorro' : p.orden })); }}>
-                  <option value="">No comparar</option>
-                  <option value="anterior">Con el precio anterior de cada uno</option>
-                  <option value="7">Con cómo estaban hace 7 días</option>
-                  <option value="30">Con cómo estaban hace 30 días</option>
-                  <option value="90">Con cómo estaban hace 90 días</option>
-                  <option value="365">Con cómo estaban hace 1 año</option>
-                  <option value="fecha">Con cómo estaban en una fecha…</option>
-                </select>
-                {antesModo === 'fecha' && <input type="date" className="input input-sm w-40" value={antesFecha} max={hoy} onChange={e => e.target.value && setAntesFecha(e.target.value)} aria-label="Fecha para comparar" />}
-                {antesModo && registro.isLoading && <span className="loading loading-spinner loading-xs" aria-label="Cargando precios de antes" />}
-                {antes && <>
-                  <div className="join">{([['todos', 'Todos', null], ['bajo', '▼ Bajaron', nBajaron], ['subio', '▲ Subieron', nSubieron], ...(antesModo === 'anterior' ? [] : [['nuevo', 'Nuevos', nNuevos] as const])] as const).map(([k, t, n]) =>
-                    <button key={k} className={`btn btn-xs join-item ${f.cambio === k ? 'btn-primary' : ''}`} aria-pressed={f.cambio === k} onClick={() => setF(p => ({ ...p, cambio: k }))}>{t}{n != null && <b className="num">{n}</b>}</button>)}</div>
-                  <span className="text-xs opacity-80">{antesModo === 'anterior' ? 'Contra el precio que tenía cada uno antes de su último cambio' : `Contra cómo estaban el ${diaCorto(new Date(antesHasta).toISOString())}`} · abre un equipo para ver su historia</span>
-                </>}
-                {!antesModo && <span className="text-xs opacity-60">Elige con qué comparar y verás qué bajó, qué subió y qué es nuevo, con su fecha.</span>}
-              </div>
-              {masFiltros && <div className="flex items-center gap-4 flex-wrap text-sm rounded-box bg-base-200/50 p-3">
-                <select className="select select-sm w-60" value={f.orden} onChange={e => setF(p => ({ ...p, orden: e.target.value as typeof f.orden }))} aria-label="Orden">
+                {redes.length > 0 && <div className="seg" role="group" aria-label="Red">
+                  {[['', 'Todas las redes'], ...redes.map(r => [r, r])].map(([k, t]) => <button key={t} className={(k ? f.redes.length === 1 && f.redes[0] === k : !f.redes.length) ? 'on' : ''}
+                    aria-pressed={k ? f.redes.includes(k) : !f.redes.length} onClick={() => setF(p => ({ ...p, redes: k ? [k] : [] }))}>{t}</button>)}</div>}
+                {!sinLista && <div className="seg" role="group" aria-label="Qué equipos ver">{([['todos', 'Todos'], ['barato', 'Hay uno más barato'], ['caro', 'Todos más caros']] as const).map(([k, t]) =>
+                  <button key={k} className={f.vista === k ? 'on' : ''} aria-pressed={f.vista === k} onClick={() => setF(p => ({ ...p, vista: k }))}>{t}</button>)}</div>}
+                <label className="flex items-center gap-2 cursor-pointer text-sm font-semibold"><input type="checkbox" className="toggle toggle-sm toggle-primary" checked={f.soloSup} onChange={e => setF(p => ({ ...p, soloSup: e.target.checked }))} />Solo con precio de suplidor</label>
+                <select className="select select-sm w-60 ml-auto" value={f.orden} onChange={e => setF(p => ({ ...p, orden: e.target.value as typeof f.orden }))} aria-label="Orden">
                   <option value="ahorro">Ordenar: mayor ahorro</option><option value="contra">Ordenar: suplidor más caro que yo</option><option value="precio">Ordenar: mi precio más alto</option><option value="nombre">Ordenar: nombre</option>
                   {antesModo && <option value="cambio">Ordenar: mayor cambio de precio</option>}</select>
-                {tipos.length > 1 && <div className="flex items-center gap-1.5 flex-wrap"><span className="text-xs opacity-60 mr-1">Tipo</span>{tipos.map(t => <button key={t} className={chip(f.tipos.includes(t))} onClick={() => setF(p => ({ ...p, tipos: alterna(p.tipos, t) }))}>{t}</button>)}</div>}
-                {redes.length > 0 && <div className="flex items-center gap-1.5"><span className="text-xs opacity-60 mr-1">Red</span>{redes.map(t => <button key={t} className={chip(f.redes.includes(t))} onClick={() => setF(p => ({ ...p, redes: alterna(p.redes, t) }))}>{t}</button>)}</div>}
-                <label className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" className="toggle toggle-xs toggle-primary" checked={f.soloSup} onChange={e => setF(p => ({ ...p, soloSup: e.target.checked }))} />Solo con precio de suplidor</label>
+              </div>
+              {marcas.length > 1 && <div className="desliza" role="group" aria-label="Marca">
+                {['', ...marcas].map(m => <button key={m || 'todas'} className={chip(f.marca === m)} aria-pressed={f.marca === m} onClick={() => setF(p => ({ ...p, marca: m }))}>{m || 'Todas las marcas'}</button>)}</div>}
+              {tipos.length > 1 && <div className="flex items-center gap-1.5 flex-wrap"><span className="text-xs font-semibold opacity-60 mr-1">Tipo</span>{tipos.map(t => <button key={t} className={chip(f.tipos.includes(t))} aria-pressed={f.tipos.includes(t)} onClick={() => setF(p => ({ ...p, tipos: alterna(p.tipos, t) }))}>{t}</button>)}</div>}
+              {/* cambios de precio: comparar con antes */}
+              <div className={`flex items-center gap-2 flex-wrap rounded-2xl px-3 py-2 ${antesModo ? 'bg-primary/10' : 'bg-base-200/60'}`}>
+                <Ico n="clock" className="w-4 h-4 opacity-70" /><span className="text-sm font-semibold mr-1">Cambios de precio</span>
+                <div className="seg" role="group" aria-label="Comparar con los precios de antes">{([['', 'No comparar'], ['anterior', 'Precio anterior'], ['7', 'Hace 7 días'], ['30', '30 días'], ['90', '90 días'], ['365', '1 año'], ['fecha', 'Una fecha…']] as const).map(([k, t]) =>
+                  <button key={k} className={antesModo === k ? 'on' : ''} aria-pressed={antesModo === k}
+                    onClick={() => { setAntesModo(k); setF(p => ({ ...p, cambio: 'todos', orden: k ? 'cambio' : p.orden === 'cambio' ? 'ahorro' : p.orden })); }}>{t}</button>)}</div>
+                {antesModo === 'fecha' && <input type="date" className="input input-sm w-40" value={antesFecha} max={hoy} onChange={e => e.target.value && setAntesFecha(e.target.value)} aria-label="Fecha para comparar" />}
+                {antesModo && registro.isLoading && <span className="loading loading-spinner loading-xs" aria-label="Cargando precios de antes" />}
+                {!antesModo && <span className="text-xs opacity-60">Elige con qué comparar y verás qué bajó, qué subió y qué es nuevo.</span>}
+              </div>
+              {antes && <div className="flex items-center gap-2 flex-wrap">
+                {([['todos', 'Todos', null], ['bajo', '▼ Bajaron', nBajaron], ['subio', '▲ Subieron', nSubieron], ...(antesModo === 'anterior' ? [] : [['nuevo', 'Nuevos', nNuevos] as const])] as const).map(([k, t, n]) =>
+                  <button key={k} className={chip(f.cambio === k)} aria-pressed={f.cambio === k} onClick={() => setF(p => ({ ...p, cambio: k }))}>{t}{n != null && <small className="num">{n}</small>}</button>)}
+                <span className="text-xs opacity-70">{antesModo === 'anterior' ? 'Contra el precio que tenía cada uno antes de su último cambio' : `Contra cómo estaban el ${diaCorto(new Date(antesHasta).toISOString())}`} · abre un equipo para ver su historia</span>
               </div>}
-              {activos.length > 0 && <div className="flex flex-wrap gap-1.5">{activos.map(([t, quitar]) => <span key={t} className="badge badge-primary badge-soft gap-1 py-3">{t}<button onClick={quitar} aria-label={`Quitar ${t}`} className="opacity-70 hover:opacity-100 cursor-pointer">✕</button></span>)}
-                <button className="btn btn-ghost btn-xs" onClick={() => { setF(p => ({ ...p, q: '', marca: '', tipos: [], redes: [], vista: 'todos', cambio: 'todos' })); setSel([]); }}>Limpiar todo</button></div>}
+              {activos.length > 0 && <div className="flex flex-wrap items-center gap-1.5"><span className="text-xs opacity-60 mr-1">Filtros puestos:</span>
+                {activos.map(([t, quitar]) => <span key={t} className="badge badge-primary badge-soft gap-1 py-3">{t}<button onClick={quitar} aria-label={`Quitar ${t}`} className="opacity-70 hover:opacity-100 cursor-pointer"><Ico n="x" className="w-3 h-3" /></button></span>)}
+                <button className="btn btn-ghost btn-xs" onClick={() => { setF(p => ({ ...p, q: '', marca: '', tipos: [], redes: [], vista: 'todos', cambio: 'todos' })); setSel([]); }}>Quitar todos</button></div>}
             </div>
             <div className="px-4 py-2 text-xs opacity-60 flex gap-4 flex-wrap"><span>{filas.length} de {equipos.length} equipos</span>
               <span><span className="text-success font-bold">✓</span> el suplidor más barato · <span className="text-error font-bold">▲</span> el más caro · % = {sinLista ? 'contra el promedio de los suplidores' : 'contra tu precio'}{antes ? ' · debajo: el precio de antes y cuánto cambió' : ''}</span></div>
@@ -509,7 +502,7 @@ export function Precios() {
                     <td className="min-w-52"><div className="font-semibold">{e.nombre}</div><div className="text-[10px] opacity-60">{[e.marca, e.tipo, e.red].filter(Boolean).join(' · ')}{e.articulos.length > 1 ? ` · ${e.articulos.length} colores` : ''}</div></td>
                     {!sinLista && <td className="text-right num font-semibold">{rd(e.precio)}{e.precioMax !== e.precio && <div className="text-[10px] opacity-60 font-normal">hasta {rd(e.precioMax)}</div>}{celdaAntes(e.precio, antes?.get(e.id)?.get('erp'))}</td>}
                     {columnas.map(c => { const x = m.get(c.id); const esB = !!x && !!caro && x.item.precio === barato!.item.precio, esC = !!x && !!caro && x.item.precio === caro.item.precio; return (
-                      <td key={c.id} className={`text-right num ${esB ? 'text-success font-bold' : esC ? 'text-error' : ''}`}>
+                      <td key={c.id} className={`text-right num ${esB ? 'celda-min' : esC ? 'celda-max' : ''}`}>
                         {x ? <>{esB ? '✓ ' : esC ? '▲ ' : ''}{rd(x.item.precio)}<div>{ref ? vsLista(x.item.precio, ref) : null}</div>
                           {antes ? celdaAntes(x.item.precio, antes.get(e.id)?.get(String(c.id)))
                             : x.item.anterior != null && x.item.anterior !== x.item.precio && <div title={`Antes: ${rd(x.item.anterior)}`}><Diferencia dif={x.item.precio - x.item.anterior} chico /></div>}</> : <span className="opacity-30">—</span>}</td>); })}

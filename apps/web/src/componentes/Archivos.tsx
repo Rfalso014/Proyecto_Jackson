@@ -105,7 +105,7 @@ export function Archivos() {
   const mostrarCurso = P && (P.ocupado || (P.mensaje && P.fin && Date.now() - Date.parse(P.fin) < 120_000));
 
   return (
-    <main className="flex-1 px-6 pt-6 pb-28 space-y-5">
+    <main className="flex-1 px-6 pt-6 pb-16 space-y-5">
       <div className="flex items-end gap-4 flex-wrap">
         <Cabecera ceja="Bot ERP" titulo={<>Reportes del <span className="grad-text">ERP</span></>}
           sub="El bot entra al ERP, repite los pasos que le enseñaste y descarga los reportes. Lo que baja, o lo que pongas en la carpeta de entrada, se carga solo." />

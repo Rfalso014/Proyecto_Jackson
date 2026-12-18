@@ -45,6 +45,10 @@ const P: Record<string, ReactNode> = {
   chevDown: <path d="M6 9l6 6 6-6" />,
   inbox: <><path d="M4 13l2.5-7h11L20 13v6H4z" /><path d="M4 13h4.5l1 2h5l1-2H20" /></>,
   arrowRight: <path d="M5 12h14M13 6l6 6-6 6" />,
+  home: <path d="M3 11l9-7 9 7M5 9.5V20h5v-6h4v6h5V9.5" />,
+  panel: <><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M9 4v16" /></>,
+  logout: <path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 8l-4 4 4 4M6 12h10" />,
+  users: <><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6.5 6.5 0 0 1 3.5 6" /></>,
 };
 export const Ico = ({ n, className = 'w-5 h-5' }: { n: keyof typeof P | string; className?: string }) => (
   <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden>{P[n]}</svg>
@@ -95,11 +99,9 @@ export function Ayuda({ k, children, der = false }: { k: string; children?: Reac
   );
 }
 
-const CLS_PRIO: Record<Prioridad, string> = { Urge: 'badge-error', Pronto: 'badge-warning', Baja: 'badge-ghost' };
 const AYUDA_PRIO: Record<Prioridad, string> = { Urge: 'Urge: el inventario alcanza para menos de la mitad de la cobertura.', Pronto: 'Pronto: el inventario alcanza para menos de la cobertura.', Baja: 'Baja: alcanza para la cobertura o más, o está descontinuado.' };
-export const BadgePrio = ({ p, className = '' }: { p: Prioridad; className?: string }) => <span className={`badge badge-xs ${CLS_PRIO[p]} ${className}`} title={AYUDA_PRIO[p]}>{p}</span>;
-const CLS_EST: Record<Estatus, string> = { Quiebre: 'badge-primary', Reponer: 'badge-warning', Saludable: 'badge-success', Sobrestock: 'badge-secondary badge-outline', 'Sin mov.': 'badge-ghost', Agotado: 'badge-neutral' };
-export const BadgeEstatus = ({ e }: { e: Estatus }) => <span className={`badge badge-sm ${CLS_EST[e]}`}>{e}</span>;
+export const BadgePrio = ({ p, className = '' }: { p: Prioridad; className?: string }) => <span className={`prio prio-${p} ${className}`} title={AYUDA_PRIO[p]}>{p}</span>;
+export const BadgeEstatus = ({ e }: { e: Estatus }) => <span className={`est est-${e.split(' ')[0].replace('.', '')}`}>{e}</span>;
 
 export const Tarjeta = ({ titulo, valor, sub, destaca = false, children }: { titulo: string; valor?: ReactNode; sub?: ReactNode; destaca?: boolean; children?: ReactNode }) => (
   <div className={`rounded-box px-3 py-2 ${destaca ? 'text-primary' : ''} bg-base-200/70`}>

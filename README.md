@@ -111,7 +111,20 @@ El «Grabar» de siempre abre la ventana del navegador **en la PC del servidor**
 - Para probar sin el ERP real: `bot\pruebas\erp_falso.py` (ERP falso con inicio de sesión, lista, calendario, ventana nueva y Excel) y `bot\pruebas\servicio_prueba.py` (el bot con las contraseñas en memoria, sin tocar Windows). Pruebas del modo remoto: `bot\.venv\Scripts\python -m unittest discover -s bot\pruebas`.
 
 ## Vistas
-Resumen · Compra · Traslados · Tiendas · Alertas · Histórico · **Ajustes**.
+El menú de la izquierda (blanco; el rojo solo marca dónde estás) tiene dos grupos:
+- **El día a día:** Inicio · Comprar · Mover · Tiendas. El número al lado dice lo que espera: modelos que urgen, traslados sugeridos y tiendas con modelos en cero.
+- **Para consultar:** Alertas · Precios · Histórico.
+
+Abajo: «Datos al día» (lleva a los reportes del ERP y avisa si hay nuevos), **Ajustes** y tu usuario con **Salir** siempre a la vista (para entrar con otro usuario). Al tocar tu nombre: cambiar de usuario, cambiar tu contraseña y grabar un reporte desde otra PC. El botón ▯ de arriba deja el menú solo con íconos (se recuerda). Claro/oscuro está arriba a la derecha.
+
+- **Inicio:** lo que toca hoy (tiendas en cero, traslados, lo que urge comprar), ventas por tienda, la salud del inventario y dónde falta más.
+- **Comprar:** cifras arriba, filtros rápidos con su número, buscador, cobertura y revisados en una sola barra. La barra del pedido flota abajo solo en Comprar.
+- **Mover** en tres pasos: 1) elegir qué mover, 2) revisar la ruta (con el mapa y las calles reales), 3) enviar a Luis (estado de la conexión, «Enviar a Luis», Excel y correo).
+- **Tiendas:** vista «Lista» (ordenar por más en cero o más ventas; al lado, el detalle de la tienda con sus modelos en cero y por quebrarse), además del mapa de calor, tarjetas y mapa.
+- **Precios:** todos los filtros a la vista: red, «Solo con precio de suplidor», orden, marcas en botones, tipo, cambios de precio en botones y los filtros puestos con su ×.
+
+Letras: Sora (títulos y cifras) y Manrope (texto). Colores Baldera: rojo #E8023B, coral #FB644B, rosado #FF507D. Las gráficas se animan al entrar (y no se animan si el sistema pide menos movimiento).
+
 En Ajustes se corrige lo que la app recuerda:
 - columnas del ERP que no se reconocen (asignarlas a una tienda o ignorarlas) y "Volver a procesar la última carga" con los archivos guardados,
 - tiendas activas o inactivas,

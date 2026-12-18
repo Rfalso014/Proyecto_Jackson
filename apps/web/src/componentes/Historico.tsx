@@ -14,7 +14,7 @@ export function Historico({ modulo, cargaVista, verCarga, cob }: { modulo: Modul
   const qC = useQuery({ queryKey: ['cargas', modulo], queryFn: () => api.cargas(modulo) });
   const ultima = qC.data?.[0]?.id;
   return (
-    <main className="flex-1 px-6 pt-6 pb-28 space-y-4">
+    <main className="flex-1 px-6 pt-6 pb-16 space-y-4">
       <Cabecera ceja={`${MODULOS[modulo]} · Histórico`} titulo={<>Envíos, ventas y <span className="grad-text">quiebres</span></>}
         sub="Una pregunta por pestaña: cuánto enviaste, cómo va la venta, qué se quiebra y qué tiendas venden más." />
 

@@ -30,7 +30,7 @@ export function Alertas() {
   const P: [Pestana, string, number][] = [['quiebres', 'Quiebres y por quebrarse', q + p], ...(conVencer ? [['vencer', 'Por vencer en tienda', venc.vencidos + venc.porVencer] as [Pestana, string, number]] : []), ...(usaDesc ? [['descont', 'Descontinuados con exceso', datos.descont.length] as [Pestana, string, number]] : [])];
 
   return (
-    <main className="flex-1 px-6 pt-6 pb-28 space-y-5">
+    <main className="flex-1 px-6 pt-6 pb-16 space-y-5">
       <Cabecera ceja={`${MODULOS[modulo]} · Alertas`} titulo={<>Lo que hay que <span className="grad-text">atender</span></>}
         sub={pestana === 'quiebres' ? <><b className="text-error">{q}</b> veces un modelo está en cero en una tienda que lo vende · <b className="text-warning">{p}</b> tiendas con menos stock que lo que vendieron. Las columnas con más alertas van primero.</>
           : pestana === 'vencer' ? <>Equipos en consignación que están en las tiendas, según el reporte de Luis: <b className="text-error">{venc.vencidos}</b> vencidos y <b className="text-warning">{venc.porVencer}</b> por vencer. Muévelos a donde se vendan o pídele a Luis que los recoja.</>
