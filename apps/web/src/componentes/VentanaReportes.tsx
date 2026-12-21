@@ -129,7 +129,8 @@ function AMano({ aviso, modulo }: { aviso: Aviso; modulo: Modulo }) {
   const [archivos, setArchivos] = useState<File[]>([]);
   const [sobre, setSobre] = useState(false);
   const [enviando, setEnviando] = useState(false);
-  const [desdeEnvio, setDesdeEnvio] = useState<string | null>(null);
+  // lo que trajo esta importación, según la respuesta del servidor (no se compara con el reloj de esta PC: puede ir adelantado)
+  const [hechos, setHechos] = useState<HechoEntrada[] | null>(null);
   const [modExist, setModExist] = useState<Modulo>(modulo);
   const input = useRef<HTMLInputElement>(null);
 
@@ -141,27 +142,29 @@ function AMano({ aviso, modulo }: { aviso: Aviso; modulo: Modulo }) {
     const nuevos = [...lista].filter(f => /\.xlsx?$/i.test(f.name));
     if (nuevos.length < [...lista].length) aviso('Solo se aceptan archivos de Excel (.xlsx o .xls).', 'warning');
     setArchivos(a => [...a, ...nuevos.filter(n => !a.some(x => x.name === n.name && x.size === n.size))].slice(0, 6));
-    setDesdeEnvio(null);
+    setHechos(null);
   };
   const soltar = (e: DragEvent) => { e.preventDefault(); setSobre(false); agregar(e.dataTransfer.files); };
 
   const importar = async () => {
     if (!archivos.length) return;
     setEnviando(true);
-    const inicio = new Date().toISOString();
+    const clave = (h: HechoEntrada) => h.fecha + '|' + h.archivo;
     const fd = new FormData();
     if (ini) { fd.append('desde', iso(ini)); fd.append('hasta', iso(hoy)); }   // el período solo lo usan las ventas
     fd.append('modulo_existencia', modExist);   // la existencia es del módulo elegido (si su nombre no dice otro)
     archivos.forEach(f => fd.append('archivo', f, f.name));
     try {
-      await api.subirEntrada(fd);
-      setDesdeEnvio(inicio); setArchivos([]);
-      await qc.invalidateQueries();   // lo importado ya está en uso: se refresca todo
+      const antes = new Set((await api.entrada()).ultimos.map(clave));
+      const r = await api.subirEntrada(fd);
+      qc.setQueryData(['entrada'], r);
+      setHechos(r.ultimos.filter(h => !antes.has(clave(h)))); setArchivos([]);
+      void qc.invalidateQueries();   // lo importado ya está en uso: se refresca todo (sin esperar: el resultado ya se ve)
     } catch (e) { aviso((e as Error).message, 'error'); }
     finally { setEnviando(false); if (input.current) input.current.value = ''; }
   };
 
-  const todos: HechoEntrada[] = desdeEnvio ? (qE.data?.ultimos ?? []).filter(h => h.fecha >= desdeEnvio) : [];
+  const todos: HechoEntrada[] = hechos ?? [];
   // lo que quedó «esperando» y ya se juntó en una carga no se muestra: confunde
   // archivo por archivo: lo que quedó esperando y ya se cargó se muestra con el resultado de la carga
   const cargas = todos.filter(h => h.tipo === 'carga');
@@ -204,14 +207,14 @@ function AMano({ aviso, modulo }: { aviso: Aviso; modulo: Modulo }) {
           {enviando ? <span className="loading loading-spinner loading-xs" /> : <Ico n="upload" className="w-4 h-4" />}Importar{archivos.length > 1 ? ` (${archivos.length})` : ''}</button>
       </div>
 
-      {desdeEnvio && <div className="rounded-box bg-base-200/50 p-3 space-y-1.5" aria-live="polite">
+      {hechos && <div className="rounded-box bg-base-200/50 p-3 space-y-1.5" aria-live="polite">
         <div className="text-sm font-semibold">Lo que se importó</div>
         {resultado.length ? resultado.map((h, k) => (
           <div key={k} className="flex gap-2 items-start text-xs">
             <span className={`w-2 h-2 rounded-full mt-1 shrink-0 ${h.estado === 'ok' ? 'bg-success' : h.estado === 'error' ? 'bg-error' : 'bg-warning'}`} />
             <span className="font-medium truncate max-w-52" title={h.archivo}>{h.archivo}</span>
             <span className={h.estado === 'error' ? 'text-error' : 'opacity-80'}>{h.mensaje}</span></div>))
-          : <div className="text-xs opacity-70">Revisando los archivos…</div>}
+          : <div className="text-xs opacity-70">El servidor no anotó nada de estos archivos. Mira «Reportes del ERP» › Carpeta de entrada.</div>}
         {resultado.some(h => h.estado === 'esperando') && <div className="text-xs opacity-70">«Esperando su pareja»: las ventas y la existencia se cargan juntas. Importa la que falta.</div>}
       </div>}
       <Actualizar aviso={aviso} />
