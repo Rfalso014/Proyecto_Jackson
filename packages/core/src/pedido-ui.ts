@@ -24,3 +24,5 @@ export function proximaQuincena(hoy = new Date()): Quincena {
   }
   throw new Error('sin quincena');   // no pasa: siempre hay una en los próximos 2 meses
 }
+/** ITBIS que se suma al costo de Claro para mostrarlo «con ITBIS». */
+export const ITBIS = 0.18;

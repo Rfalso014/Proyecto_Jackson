@@ -182,7 +182,7 @@ export async function historicoQuiebres(db: Db, modulo: Modulo) {
 }
 
 export async function contexto(db: Db, an: Analisis): Promise<Contexto> {
-  const ctx = conSustitutos({ tiendas: an.tiendas, dias: an.dias, cob: an.cobertura, ruta: crearFnRuta(an.tiendas, await rutas(db)) }, an.modelos, an.sustitutos);
+  const ctx = conSustitutos({ tiendas: an.tiendas, dias: an.dias, cob: an.cobertura, ruta: crearFnRuta(an.tiendas, await rutas(db)), sinTraslados: an.modulo === 'claro' }, an.modelos, an.sustitutos);
   return conPerfil(conDecisionesParado(conCantidadesTraslado(ctx, an.traslados), an.decisionesParado), an.perfil);
 }
 
@@ -371,10 +371,11 @@ export async function marcarEnviado(db: Db, modulo: Modulo, id: number, cob = 15
   if (p.estado !== 'enviado') for (const l of p.lineas) {
     const [a] = await db.q<{ nombre: string }>('select nombre from articulos where modulo = $1 and codigo = $2', [modulo, l.codigo]);
     const [e] = await db.q<{ importe: number }>('select importe::float8 as importe from erp_precios where modulo = $1 and codigo = $2', [modulo, l.codigo]);
+    const [ct] = modulo === 'claro' ? await db.q<{ costo: number }>('select costo::float8 as costo from erp_costos where codigo = $1', [l.codigo]) : [];
     const sup = (Array.isArray(precios[l.codigo]) ? precios[l.codigo] : []).slice(0, 12)
       .map(x => ({ fuente: String(x?.fuente ?? '').slice(0, 80), precio: Math.round(Number(x?.precio) || 0) })).filter(x => x.fuente && x.precio > 0)
       .sort((x, y) => x.precio - y.precio);
-    await db.q('update pedido_lineas set nombre = $3, precios = $4 where pedido_id = $1 and codigo = $2', [id, l.codigo, a?.nombre ?? null, JSON.stringify({ erp: e?.importe ?? null, suplidores: sup })]);
+    await db.q('update pedido_lineas set nombre = $3, precios = $4 where pedido_id = $1 and codigo = $2', [id, l.codigo, a?.nombre ?? null, JSON.stringify({ erp: e?.importe ?? null, ...(ct ? { costo: ct.costo } : {}), suplidores: sup })]);
   }
   await db.q(`update pedidos set estado = 'enviado', enviado = now() where id = $1 and modulo = $2`, [id, modulo]);
   await db.q('insert into eventos (tipo, modulo, detalle) values ($1,$2,$3)', ['pedido_enviado', modulo, JSON.stringify({ id })]);
@@ -559,7 +560,7 @@ export async function borrarDatos(db: Db, partes: ParteBorrable[]) {
     if (p.has('reportes')) {
       await q('delete from cargas');                                                          // con filas, traslados y decisiones de parados
       await q('delete from articulos');
-      await q('delete from erp_precios'); await q('delete from erp_listas');
+      await q('delete from erp_precios'); await q('delete from erp_costos'); await q('delete from erp_listas');
     }
     if (p.has('precios')) { await q('delete from whatsapp_fotos'); await q('delete from precio_fuentes'); await q('delete from precio_memoria'); await q(`delete from papelera where tipo = 'suplidor'`); }   // con items, historial y listas por foto
     if (p.has('decisiones')) for (const t of ['grupos_manual', 'descontinuados', 'sustitutos', 'columnas_ignoradas']) await q(`delete from ${t}`);

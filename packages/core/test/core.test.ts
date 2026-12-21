@@ -2,7 +2,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import * as XLSX from 'xlsx';
 import { describe, expect, it } from 'vitest';
 import {
-  agrupar, calcModelo, combinar, conCantidadesTraslado, conDecisionesParado, conSustitutos, coincidenciaSegura, crearComparador, esPaginaJs, extraerPrecios, leerListaErp, extraerPreciosJson, numeroPrecio, paradosSinDestino, sugerirModelos, todosLosTraslados, crearFnRuta, perteneceAModulo, leerReporte, repartoAuto, separarColor, sugColores, trasladosModelo,
+  agrupar, calcModelo, combinar, conCantidadesTraslado, conDecisionesParado, conSustitutos, coincidenciaSegura, crearComparador, esPaginaJs, extraerPrecios, leerListaErp, extraerPreciosJson, numeroPrecio, paradosSinDestino, necesitaTraslado, sugerirModelos, todosLosTraslados, crearFnRuta, perteneceAModulo, leerReporte, repartoAuto, separarColor, sugColores, trasladosModelo,
   planearRuta, minutosDeMas, fmtMin,
   type Contexto, type Modelo, type Tienda,
 } from '../src/index.ts';
@@ -162,6 +162,16 @@ describe('descontinuados y parados', () => {
     expect(mv.filter(m => m.a === al).reduce((a, m) => a + m.q, 0)).toBe(6 + 4 - aJarabacoa);
     expect(mv.every(m => m.motivo === 'descontinuado')).toBe(true);
   });
+  it('el sugerido de compra no cuenta como compra: sus traslados siguen en «Mover» hasta que lo pones en el pedido', () => {
+    const s = TIENDAS.map((): [number, number] => [20, 0]);
+    s[idx('BCN GURABO')] = [2, 30];              // le sobra: de aquí sale el traslado
+    const g: Modelo = { id: 'S', nombre: 'S', descontinuado: false, variantes: [{ codigo: '9', nombre: 'S', color: 'Único', hex: '#ccc', s }] };
+    expect(calcModelo(ctx, g).sugerido).toBeGreaterThan(0);
+    expect(necesitaTraslado(ctx, g, {})).toBe(true);
+    expect(necesitaTraslado(ctx, g, { '9': { cantidad: 10 } })).toBe(false);
+    expect(todosLosTraslados(ctx, [g], {}, true).length).toBe(todosLosTraslados(ctx, [g], {}, false).length);
+  });
+
   it('parado sin destino: aparece en la lista y, si se decide moverlo, se vuelve traslado', () => {
     const s = TIENDAS.map((): [number, number] => [0, 0]);
     s[idx('BCN LA SIRENA')] = [0, 3];            // parado, nadie lo necesita
@@ -241,11 +251,37 @@ describe('lista de precios del ERP', () => {
     const r = leerListaErp(new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })));
     expect(r.sinPrecio).toBe(1);
     expect(r.articulos.map(a => [a.modulo, a.codigo])).toEqual([['ep', '1'], ['ep', '2'], ['acc', '3']]);
+    expect(r.costos).toEqual([]);   // solo los equipos de Claro traen costo
     expect(r.articulos[0]).toMatchObject({ base: r.articulos[1].base, importe: 10995, marca: 'SAMSUNG', tipo: 'CELULAR', red: '4G' });
     const comp = crearComparador([{ id: 'a', nombre: r.articulos[0].base }, { id: 'b', nombre: 'SAMSUNG A17 256GB/8RAM' }]);
     expect(coincidenciaSegura(comp('Samsung Galaxy A17 128GB'))).toBe(true);
     expect(comp('Samsung Galaxy A17 128GB')[0].id).toBe('a');
     expect(coincidenciaSegura(comp('iPhone 16'))).toBe(false);
+  });
+});
+
+describe('Claro: costo de la lista del ERP y sugerido sin traslados', () => {
+  it('toma el costo y su fecha de los equipos de Claro aunque el importe venga en 0 o 100', () => {
+    const hoja = XLSX.utils.json_to_sheet([
+      { articulo_descrip: 'ALCATEL 1041 LTE GRIS', importe: 0, costo: 1226.694, fecha_costo: '17/12/2026', articulo_cod: '7013378', articulo_tipo: 'EQUIPO' },
+      { articulo_descrip: 'XIAOMI REDM A7 LTE 64 NEGRO', importe: 100, costo: 7265.25, fecha_costo: '16/12/2026', articulo_cod: '7014338', articulo_tipo: 'EQUIPO' },
+      { articulo_descrip: 'MOTOROLA VIEJO', importe: 0, costo: 0, articulo_cod: '7000001', articulo_tipo: 'EQUIPO' },
+      { articulo_descrip: 'EP SAMSUNG A17 NEGRO', importe: 10995, costo: 8000, articulo_cod: '1', articulo_tipo: 'EQUIPO' },
+    ]);
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, hoja, 'Sheet1');
+    const r = leerListaErp(new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })));
+    expect(r.costos).toEqual([{ codigo: '7013378', costo: 1226.69, fecha: '17/12/2026' }, { codigo: '7014338', costo: 7265.25, fecha: '16/12/2026' }]);
+    expect(r.articulos.filter(a => a.modulo === 'claro').map(a => a.codigo)).toEqual(['7014338']);   // la comparación de Precios sigue con el importe
+  });
+
+  it('el sugerido cuenta lo que le falta a cada tienda: lo que sobra en otra no se mueve', () => {
+    const s = TIENDAS.map((): [number, number] => [0, 0]);
+    s[idx('BCN GURABO')] = [23, 0];       // vende y no tiene: le faltan 23 × 30 ÷ 115 = 6
+    s[idx('BCN LA SIRENA')] = [0, 50];    // le sobra, pero no se cuenta
+    const g: Modelo = { id: 'C', nombre: 'C', descontinuado: false, variantes: [{ codigo: '7', nombre: 'C', color: 'Único', hex: '#ccc', s }] };
+    expect(calcModelo(ctx, g).sugerido).toBe(0);                              // contando traslados: el stock alcanza
+    expect(calcModelo({ ...ctx, sinTraslados: true }, g).sugerido).toBe(6);   // solo compras
+    expect(sugColores({ ...ctx, sinTraslados: true }, g)).toEqual({ Único: 6 });
   });
 });
 

@@ -165,8 +165,8 @@ export async function registroPrecios(db: Db, modulo: Modulo) {
 
 export async function guardarListaErp(db: Db, nombre: string, datos: Uint8Array, enEspera = false) {
   const r = leerListaErp(datos);
-  if (!r.articulos.length) throw err('La lista no trae artículos con precio (columna "importe").');
-  const resumen = { filas: r.filas, sinPrecio: r.sinPrecio, ep: r.articulos.filter(a => a.modulo === 'ep').length, claro: r.articulos.filter(a => a.modulo === 'claro').length, acc: r.articulos.filter(a => a.modulo === 'acc').length };
+  if (!r.articulos.length && !r.costos.length) throw err('La lista no trae artículos con precio (columna "importe") ni costos de Claro (columna "costo").');
+  const resumen = { filas: r.filas, sinPrecio: r.sinPrecio, ep: r.articulos.filter(a => a.modulo === 'ep').length, claro: r.articulos.filter(a => a.modulo === 'claro').length, acc: r.articulos.filter(a => a.modulo === 'acc').length, costoClaro: r.costos.length };
   if (enEspera && !(await db.q('select 1 from erp_listas where colocada limit 1')).length) enEspera = false;   // la primera lista se usa ya
   if (enEspera) {   // llegó sola: se guarda el archivo y se aplica al pulsar «Actualizar»
     await db.tx(async q => {
@@ -183,10 +183,22 @@ export async function guardarListaErp(db: Db, nombre: string, datos: Uint8Array,
       await q(`insert into erp_precios (modulo, codigo, descripcion, base, importe, marca, tipo, red) values ${parte.map((_, j) => `(${Array.from({ length: 8 }, (_, c) => '$' + (j * 8 + c + 1)).join(',')})`).join(',')}`,
         parte.flatMap(a => [a.modulo, a.codigo, a.descripcion, a.base, a.importe, a.marca, a.tipo, a.red]));
     }
+    await q('delete from erp_costos');
+    for (let k = 0; k < r.costos.length; k += 300) {
+      const parte = r.costos.slice(k, k + 300);
+      await q(`insert into erp_costos (codigo, costo, fecha) values ${parte.map((_, j) => `($${j * 3 + 1},$${j * 3 + 2},$${j * 3 + 3})`).join(',')}`, parte.flatMap(c => [c.codigo, c.costo, c.fecha || null]));
+    }
     await q('insert into erp_listas (nombre, resumen) values ($1,$2)', [nombre.slice(0, 200), JSON.stringify(resumen)]);
     Object.assign(resumen, { cambios: await anotarErp(q, r.articulos) });
   });
   return resumen;
+}
+
+/** Costo (sin ITBIS) de cada equipo de Claro, de la última lista del ERP colocada. */
+export async function costosClaro(db: Db) {
+  const [lista] = await db.q<{ nombre: string; creado: string }>('select nombre, creado from erp_listas where colocada order by creado desc limit 1');
+  const filas = await db.q<{ codigo: string; costo: number; fecha: string | null }>('select codigo, costo::float8 as costo, fecha from erp_costos');
+  return { lista: lista ?? null, costos: Object.fromEntries(filas.map(f => [f.codigo, { costo: f.costo, fecha: f.fecha }])) as Record<string, { costo: number; fecha: string | null }> };
 }
 
 export async function listaEnEspera(db: Db) {

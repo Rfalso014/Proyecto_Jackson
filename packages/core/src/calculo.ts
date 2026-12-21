@@ -11,6 +11,13 @@ export function conPerfil(ctx: Contexto, perfil: Perfil | null | undefined): Con
   return { ...ctx, perfil: perfil ?? undefined };
 }
 
+/** Tiendas a las que se les compra: ni almacenes, ni Call Center, ni tiendas inactivas. */
+const seLeCompra = (t: Tienda) => !t.especial && t.zona !== 'Almacén' && t.activa;
+/** Lo que falta en cada tienda (sin traslados), sumado. v y e por tienda, en el orden de ctx.tiendas. */
+function faltaPorTienda(ctx: Contexto, porT: { v: number; e: number }[]): number {
+  return ctx.tiendas.reduce((a, t, i) => seLeCompra(t) && porT[i] && porT[i].v > 0 ? a + Math.max(0, Math.round(demanda(ctx, porT[i].v) - porT[i].e)) : a, 0);
+}
+
 export type Estado = 'quiebre' | 'porq' | 'ok' | 'parado' | 'almacen' | 'vacio' | 'especial' | 'inactiva';
 export const ESTADO_TXT: Record<Estado, string> = {
   quiebre: 'Quiebre', porq: 'Por quebrarse', ok: 'Bien', parado: 'Parado', almacen: 'Almacén', vacio: '—', especial: 'Call Center', inactiva: 'Tienda inactiva',
@@ -60,7 +67,7 @@ export function calcModelo(ctx: Contexto, g: Modelo, soloColor: string | null = 
   const estatus: Estatus = e <= 0 ? 'Agotado' : v === 0 ? 'Sin mov.' : rot >= 1 ? (quiebres ? 'Quiebre' : 'Reponer') : rot >= 0.4 ? 'Saludable' : 'Sobrestock';
   const ritmo = v / ctx.dias, cobertura = ritmo > 0 ? e / ritmo : (e > 0 ? 9999 : 0);
   const prioridad: Prioridad = g.descontinuado ? 'Baja' : ritmo > 0 && cobertura < ctx.cob ? (cobertura < ctx.cob * 0.5 ? 'Urge' : 'Pronto') : 'Baja';
-  const sugerido = g.descontinuado || v <= 0 ? 0 : Math.max(0, Math.round(demanda(ctx, v) - e));
+  const sugerido = g.descontinuado || v <= 0 ? 0 : ctx.sinTraslados ? faltaPorTienda(ctx, porTienda) : Math.max(0, Math.round(demanda(ctx, v) - e));
   const cuenta = (k: Estado) => porTienda.filter(x => x.estado === k).length;
   const base: Calculo = { porTienda, v, e, rot, estatus, prioridad, sugerido, cobertura,
     quiebres, porQuebrar: cuenta('porq'), parados: cuenta('parado'), inactivasConStock: cuenta('inactiva') };
@@ -76,7 +83,9 @@ function conGrupo(ctx: Contexto, g: Modelo, base: Calculo, miembros: Modelo[]): 
   const cs = miembros.map(m => ({ m, c: m.id === g.id ? { ...base } : calcModelo(solo, m) }));
   const gv = cs.reduce((a, x) => a + x.c.v, 0), ge = cs.reduce((a, x) => a + x.c.e, 0);
   const activos = cs.filter(x => !x.m.descontinuado);
-  const necesidad = gv > 0 && activos.length ? Math.max(0, Math.round(demanda(ctx, gv) - ge)) : 0;
+  const necesidad = !(gv > 0 && activos.length) ? 0
+    : ctx.sinTraslados ? faltaPorTienda(ctx, ctx.tiendas.map((_, i) => ({ v: cs.reduce((a, x) => a + (x.c.porTienda[i]?.v ?? 0), 0), e: cs.reduce((a, x) => a + (x.c.porTienda[i]?.e ?? 0), 0) })))
+    : Math.max(0, Math.round(demanda(ctx, gv) - ge));
   let pesos = activos.map(x => x.c.sugerido); if (!pesos.some(Boolean)) pesos = activos.map(x => x.c.v);
   const rep = repartirEntero(necesidad, pesos, activos.map(x => x.m.id));
   const rot = ge > 0 ? gv / ge : (gv > 0 ? Infinity : 0);
@@ -100,7 +109,7 @@ export function conSustitutos(ctx: Contexto, modelos: Modelo[], grupos: string[]
 /** Reparte el sugerido del modelo entre sus colores para que la suma cuadre exactamente (método del resto mayor). */
 export function sugColores(ctx: Contexto, g: Modelo): Record<string, number> {
   const tot = calcModelo(ctx, g).sugerido;
-  const w = g.variantes.map(x => { const c = calcModelo(ctx, g, x.color); return c.v > 0 ? Math.max(0, demanda(ctx, c.v) - c.e) : 0; });
+  const w = g.variantes.map(x => { const c = calcModelo(ctx, g, x.color); return ctx.sinTraslados ? c.sugerido : c.v > 0 ? Math.max(0, demanda(ctx, c.v) - c.e) : 0; });
   let pesos = w;
   if (!w.reduce((a, b) => a + b, 0)) pesos = g.variantes.map(x => calcModelo(ctx, g, x.color).v);
   return repartirEntero(tot, pesos, g.variantes.map(x => x.color));
@@ -219,13 +228,14 @@ export function paradosSinDestino(ctx: Contexto, g: Modelo, moves: Traslado[] = 
 }
 
 /** ¿Conviene mover entre tiendas este modelo? (regla "solo lo que no puedo comprar" del v34)
- *  Sí si no se va a comprar, si está descontinuado, o si Claro no tenía todo lo pedido. */
-export function necesitaTraslado(ctx: Contexto, g: Modelo, lineas: Record<string, { cantidad: number; disponible?: number | null }>): boolean {
+ *  Sí si no está en el pedido, si está descontinuado, o si Claro no tenía todo lo pedido.
+ *  Solo cuenta lo que de verdad pusiste en «Comprar»: el sugerido de compra no es una compra
+ *  (antes lo contaba y sus traslados salían solo en «Comprar», como si ya se hubiera comprado). */
+export function necesitaTraslado(_ctx: Contexto, g: Modelo, lineas: Record<string, { cantidad: number; disponible?: number | null }>): boolean {
   if (g.descontinuado) return true;
   const ls = g.variantes.map(v => lineas[v.codigo]).filter(Boolean);
   const comprar = ls.reduce((a, l) => a + l.cantidad, 0);
-  const prop = comprar || calcModelo(ctx, g).sugerido;
-  if (prop <= 0) return true;
+  if (comprar <= 0) return true;
   const conDisp = ls.filter(l => l.disponible != null);
   if (conDisp.length && conDisp.reduce((a, l) => a + (l.disponible as number), 0) < conDisp.reduce((a, l) => a + l.cantidad, 0)) return true;
   return false;

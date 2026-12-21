@@ -76,6 +76,8 @@ export interface Contexto {
   cantTraslado?: Map<string, number>;
   /** claveParado -> decisión tomada para ese parado */
   decisionesParado?: Map<string, DecisionParado>;
+  /** Solo compras (Claro): el sugerido se calcula tienda por tienda, sin suponer que lo que sobra en una tienda se mueve a otra. */
+  sinTraslados?: boolean;
   /** lo aprendido de cómo reparte la persona y de las ventas por mes (ya con los interruptores de Ajustes aplicados) */
   perfil?: Perfil;
 }

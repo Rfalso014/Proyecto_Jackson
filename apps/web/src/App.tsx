@@ -17,6 +17,7 @@ import { AvisoNuevos, hayNuevos, useNuevos } from './componentes/Nuevos.tsx';
 import { AvisosLuis } from './componentes/TrasladosLuis.tsx';
 import { CambiarMiClave } from './componentes/Usuarios.tsx';
 import { listaLimpia, moduloLimpio, mostrarDeNuevo, useLimpieza } from './limpieza.ts';
+import { pesos, useCostosClaro } from './costos.ts';
 
 /* Lo que no se usa al abrir la web se descarga cuando se abre (la web abre más rápido). */
 const Tiendas = lazy(() => import('./componentes/Tiendas.tsx').then(m => ({ default: m.Tiendas })));
@@ -127,7 +128,7 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
   }, [an, soloLectura]);
   const estado: Estado | null = useMemo(() => {
     if (!an || !qRutas.data) return null;
-    const ctx = conPerfil(conDecisionesParado(conCantidadesTraslado(conSustitutos({ tiendas: an.tiendas, dias: an.dias, cob: an.cobertura, ruta: crearFnRuta(an.tiendas, qRutas.data) }, an.modelos, an.sustitutos), an.traslados), an.decisionesParado), an.perfil);
+    const ctx = conPerfil(conDecisionesParado(conCantidadesTraslado(conSustitutos({ tiendas: an.tiendas, dias: an.dias, cob: an.cobertura, ruta: crearFnRuta(an.tiendas, qRutas.data), sinTraslados: an.modulo === 'claro' }, an.modelos, an.sustitutos), an.traslados), an.decisionesParado), an.perfil);
     const geoMap = new Map(qRutas.data.map(r => [r.a + '-' + r.b, r.geo]));
     const geo = (a: number, b: number) => { const A = an.tiendas[a], B = an.tiendas[b]; if (!A || !B) return null; return geoMap.get(A.id + '-' + B.id) ?? (geoMap.get(B.id + '-' + A.id)?.slice().reverse() ?? null); };
     const modelos = an.modelos.map(g => ({ g, c: calcModelo(ctx, g) })).sort((a, b) => b.c.v - a.c.v);
@@ -136,6 +137,7 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
 
   const excelUrl = estado?.pedidoId ? api.excelUrl(modulo, estado.pedidoId, cob) : null;
   const totalPed = Object.values(lineas).reduce((a, l) => a + l.cantidad, 0);
+  const costos = useCostosClaro(modulo);   // Claro: total del pedido en pesos (costo de la lista del ERP)
   const pedirCorreo = async () => {
     if (soloLectura) return;
     if (!estado?.pedidoId || !totalPed) return aviso('El pedido está vacío', 'warning');
@@ -229,7 +231,7 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
         {miClave && <CambiarMiClave aviso={aviso} onCerrar={() => setMiClave(false)} />}
         <AvisoNuevos aviso={aviso} soloLectura={soloLectura} onColocado={() => setCargaVista(null)} />
         <AvisosLuis aviso={aviso} />
-        {vista !== 'ajustes' && <Suspense fallback={null}><BarraImportar aviso={aviso} modulo={modulo} puedeImportar={!soloLectura} /></Suspense>}
+        {vista !== 'ajustes' && <Suspense fallback={null}><BarraImportar modulo={modulo} /></Suspense>}
 
         {qAn.isError ? <div className="p-10"><div className="alert alert-error">No se pudo cargar el análisis: {(qAn.error as Error).message}</div></div>
           : !estado ? <Cargando texto="Cargando análisis…" />
@@ -271,7 +273,8 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
           <div className="pedido-bar">
             <div className="w-10 h-10 rounded-xl grad grid place-items-center text-white shrink-0"><Ico n="cart" /></div>
             <div>
-              <div className="font-bold">{totalPed ? `Pedido: ${totalPed} unidades · ${Object.keys(lineas).length} línea(s)` : 'Pedido vacío'}</div>
+              <div className="font-bold">{totalPed ? `Pedido: ${totalPed} unidades · ${Object.keys(lineas).length} línea(s)` : 'Pedido vacío'}
+                {totalPed > 0 && costos.hay && <span className="text-primary"> · {pesos(costos.totalDe(lineas).total)}</span>}</div>
               <div className="text-xs opacity-60">{totalPed ? 'Se guarda solo. Revisa el reparto antes de enviar.' : 'Escribe cantidades en la columna “Comprar”.'}</div>
             </div>
             <div className="ml-auto flex gap-2">

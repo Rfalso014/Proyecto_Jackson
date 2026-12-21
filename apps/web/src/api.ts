@@ -76,7 +76,8 @@ export interface CargaEnEspera { id: number; modulo: Modulo; creado: string; des
   articulos: number; vendidas: number; existencia: number; actual: { desde: string | null; hasta: string | null; creado: string } | null }
 export interface HojaReporte { hoja: string; tipo: 'ventas' | 'existencia' | 'precios' | null; desde: string | null; hasta: string | null; filas: number }
 export interface Nuevos { cargas: CargaEnEspera[]; lista: { id: number; nombre: string; creado: string; resumen: { ep: number; claro: number; acc: number } } | null }
-export interface UltimasHojas { cargas: { id: number; modulo: Modulo; creado: string; desde: string | null; hasta: string | null; dias: number; nombre_ventas: string; nombre_existencia: string; origen: string | null }[]; lista: { nombre: string; creado: string } | null }
+export interface UltimasHojas { cargas: { id: number; modulo: Modulo; creado: string; desde: string | null; hasta: string | null; dias: number; nombre_ventas: string; nombre_existencia: string; origen: string | null }[]; lista: { nombre: string; creado: string; resumen?: { ep?: number; claro?: number; acc?: number; costoClaro?: number } | null } | null }
+export interface CostosClaro { lista: { nombre: string; creado: string } | null; costos: Record<string, { costo: number; fecha: string | null }> }
 export interface HojaReconocida { hoja: string; tipo: 'ventas' | 'existencia' | 'precios' | null; desde: string | null; hasta: string | null; filas: number }
 export interface EstadoEntrada { ruta: string; carpetaProcesados: string; carpetaErrores: string; revision: string | null; esperando: string[];
   pendientes: { archivo: string; tipo: string; modulo: string; desde?: string | null; hasta?: string | null; recibido?: string; origen?: string }[]; ultimos: HechoEntrada[]; errores: string[] }
@@ -175,9 +176,13 @@ export const api = {
   elegirCarpetaWindows: (inicial: string, titulo?: string) => pedir<{ ruta: string | null }>('/api/sistema/elegir-carpeta', { method: 'POST', body: JSON.stringify({ inicial, titulo }) }),
   cambiarCarpetaEntrada: (ruta: string | null) => pedir<EstadoEntrada>('/api/entrada/carpeta', { method: 'POST', body: JSON.stringify({ ruta }) }),
   ultimasHojas: () => pedir<UltimasHojas>('/api/ultimas-hojas'),
+  /** costo (sin ITBIS) de cada equipo de Claro, de la última lista de precios del ERP */
+  costosClaro: () => pedir<CostosClaro>('/api/precios/costos-claro'),
   /** qué trae cada hoja de un Excel (no carga nada) */
   reconocerHojas: (fd: FormData) => pedir<{ campo: string; archivo: string; hojas: HojaReconocida[] }[]>('/api/reportes/identificar', { method: 'POST', body: fd }),
-  subirEntrada: (fd: FormData) => pedir<EstadoEntrada>('/api/entrada/subir', { method: 'POST', body: fd }),
+  /** Importar a mano: si en 2 minutos no termina, se corta y se dice (antes se quedaba esperando para siempre). */
+  subirEntrada: (fd: FormData) => pedir<EstadoEntrada>('/api/entrada/subir', { method: 'POST', body: fd, signal: AbortSignal.timeout(120_000) })
+    .catch(e => { throw (e as Error).name === 'TimeoutError' ? new Error('La importación no terminó en 2 minutos. Vuelve a elegir los archivos e importa de nuevo.') : e; }),
   nuevos: () => pedir<Nuevos>('/api/nuevos'),
   colocarNuevos: (b: { cargas?: number[]; lista?: number | null } = {}) => pedir<{ modulos: Modulo[]; precios: { ep: number; claro: number; acc: number } | null }>('/api/nuevos/colocar', { method: 'POST', body: JSON.stringify(b) }),
   descartarNuevo: (b: { carga?: number; lista?: number }) => pedir('/api/nuevos/descartar', { method: 'POST', body: JSON.stringify(b) }),
@@ -197,7 +202,7 @@ export const api = {
     x.onerror = () => mal(new Error('No se pudo conectar con la app. Revisa que el servidor esté encendido.'));
     x.send(fd);
   }),
-  subirListaErp: (fd: FormData) => pedir<{ filas: number; sinPrecio: number; ep: number; claro: number; acc: number }>('/api/precios/erp', { method: 'POST', body: fd }),
+  subirListaErp: (fd: FormData) => pedir<{ filas: number; sinPrecio: number; ep: number; claro: number; acc: number; costoClaro?: number }>('/api/precios/erp', { method: 'POST', body: fd }),
   leerFoto: (fd: FormData) => pedir<LecturaFoto>('/api/precios/foto/leer', { method: 'POST', body: fd }),
   guardarListaFoto: (b: { token?: string; fuenteId?: number | null; nombre?: string; vigencia?: string | null; itbis: boolean; filas: { marca: string; modelo: string; precio: number | null; revisada: boolean; duda: string | null }[] }) =>
     pedir<{ id: number }>('/api/precios/listas', { method: 'POST', body: JSON.stringify(b) }),

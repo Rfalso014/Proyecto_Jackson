@@ -25,6 +25,8 @@ const PORT = Number(process.env.PORT || 5180);
 // sin HOST: «::» escucha por IPv6 e IPv4 a la vez (así «localhost», que Chrome y Edge abren por ::1, también funciona)
 const HOST = process.env.HOST || '::';
 const MAX_MB = 20;
+/** Cuántos Excel se pueden importar de una vez (ventas, existencias de los tres módulos, lista de precios…). */
+const MAX_ARCHIVOS = 12;
 
 const db = await conectar();
 await D.sembrar(db);
@@ -58,7 +60,10 @@ app.addHook('preValidation', async req => { if (req.body === null) req.body = {}
 
 const auth = registrarAuth(app, db);
 
-app.setErrorHandler((err: Error & { statusCode?: number }, _req, rep) => {
+app.setErrorHandler((err: Error & { statusCode?: number; code?: string }, _req, rep) => {
+  // los avisos de la subida de archivos vienen en inglés: se dicen en español
+  if (err.code === 'FST_FILES_LIMIT') err.message = `Son demasiados archivos de una vez: el máximo es ${MAX_ARCHIVOS}. Impórtalos en dos partes.`;
+  if (err.code === 'FST_REQ_FILE_TOO_LARGE') err.message = `Un archivo pasa de ${MAX_MB} MB.`;
   const code = err.statusCode && err.statusCode < 500 ? err.statusCode : 500;
   if (code === 500) app.log.error(err);
   rep.code(code).send({ error: code === 500 ? 'Error interno: ' + err.message : err.message });
@@ -110,7 +115,7 @@ app.get('/api/cargas', async req => D.listarCargas(db, modulo((req.query as Reco
 const NOMBRE_TIPO: Record<string, string> = { ventas: 'Ventas', existencia: 'Existencia', precios: 'Lista de precios' };
 async function partesExcel(req: { parts: (o?: object) => AsyncIterableIterator<any> }) {
   const campos: Record<string, string> = {}, archivos: { campo: string; nombre: string; datos: Uint8Array }[] = [];
-  for await (const parte of req.parts({ limits: { files: 6, fileSize: MAX_MB * 1024 * 1024 } })) {
+  for await (const parte of req.parts({ limits: { files: MAX_ARCHIVOS, fileSize: MAX_MB * 1024 * 1024 } })) {
     if (parte.type !== 'file') { campos[parte.fieldname] = String(parte.value ?? ''); continue; }
     const ext = extname(parte.filename).toLowerCase();
     if (!['.xlsx', '.xls'].includes(ext)) throw Object.assign(new Error(`«${parte.filename}» no es un Excel (.xlsx o .xls).`), { statusCode: 400 });
@@ -462,7 +467,7 @@ app.get('/api/nuevos', async () => ({ cargas: await D.cargasEnEspera(db), lista:
 app.get('/api/ultimas-hojas', async () => ({
   cargas: await db.q(`select distinct on (modulo) id, modulo, creado, desde::text as desde, hasta::text as hasta, dias, nombre_ventas, nombre_existencia, origen
     from cargas where colocada order by modulo, creado desc`),
-  lista: (await db.q('select nombre, creado from erp_listas where colocada order by creado desc limit 1'))[0] ?? null,
+  lista: (await db.q('select nombre, creado, resumen from erp_listas where colocada order by creado desc limit 1'))[0] ?? null,
 }));
 app.post('/api/nuevos/colocar', async req => {
   const b = (req.body ?? {}) as { cargas?: number[]; lista?: number | null };
@@ -484,7 +489,7 @@ app.post('/api/nuevos/descartar', async req => {
 app.post('/api/entrada/subir', async req => {
   const archivos: { nombre: string; datos: Uint8Array }[] = [];
   const campos: Record<string, string> = {};
-  for await (const parte of req.parts()) {
+  for await (const parte of req.parts({ limits: { files: MAX_ARCHIVOS, fileSize: MAX_MB * 1024 * 1024 } })) {
     if (parte.type === 'field') { campos[parte.fieldname] = String(parte.value ?? ''); continue; }
     const ext = extname(parte.filename).toLowerCase();
     if (!['.xlsx', '.xls'].includes(ext)) throw Object.assign(new Error(`"${parte.filename}" no es un Excel (.xlsx o .xls).`), { statusCode: 400 });
@@ -492,7 +497,8 @@ app.post('/api/entrada/subir', async req => {
     if (parte.file.truncated) throw Object.assign(new Error(`"${parte.filename}" pasa de ${MAX_MB} MB.`), { statusCode: 400 });
     archivos.push({ nombre: parte.filename, datos: new Uint8Array(buf) });
   }
-  if (!archivos.length) throw Object.assign(new Error('Elige uno o dos archivos de Excel.'), { statusCode: 400 });
+  if (!archivos.length) throw Object.assign(new Error('Elige los archivos de Excel.'), { statusCode: 400 });
+  req.log.info({ archivos: archivos.map(a => `${a.nombre} (${Math.round(a.datos.length / 1024)} KB)`) }, 'importar a mano: archivos recibidos');
   const fecha = (x?: string) => (x && /^\d{4}-\d{2}-\d{2}$/.test(x) ? x : null);
   const r = await E.recibir(db, archivos, { modulo: campos.modulo ? modulo(campos.modulo) : null,
     moduloExistencia: campos.modulo_existencia ? modulo(campos.modulo_existencia) : null, desde: fecha(campos.desde), hasta: fecha(campos.hasta) });
@@ -502,6 +508,7 @@ app.post('/api/entrada/subir', async req => {
 app.post('/api/entrada/revisar', async () => { await E.procesar(db); return E.estado(); });
 
 app.get('/api/precios', async req => P.listar(db, modulo((req.query as Record<string, string>).modulo)));
+app.get('/api/precios/costos-claro', async () => P.costosClaro(db));
 app.post('/api/precios/erp', async req => {
   const parte = await req.file();
   if (!parte) throw Object.assign(new Error('Elige el archivo de precios del ERP.'), { statusCode: 400 });
