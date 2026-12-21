@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useId, useRef, useState, type DragEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { MODULOS, type Modulo } from '@baldera/core/tipos';
 import { api, type HechoEntrada, type HojaReconocida, type ReporteBot, type TipoBot } from '../api.ts';
 import { EnCurso } from './Archivos.tsx';
 import { hayNuevos, useNuevos } from './Nuevos.tsx';
 import { Ico, Ventana } from './ui.tsx';
+import { limpiarPantallas, listaLimpia, moduloLimpio, mostrarDeNuevo, useLimpieza } from '../limpieza.ts';
 
 /* «Reportes» (botón de arriba): dos secciones.
    · Descargar con el bot: cada reporte por separado o todos juntos.
@@ -134,11 +135,29 @@ function cuando(iso?: string | null) {
   if (d.toDateString() === ayer.toDateString()) return `ayer ${hora}`;
   return `${d.toLocaleDateString('es-DO', { day: 'numeric', month: 'short' })} ${hora}`;
 }
+/** para la barra: «hoy 10:26» o solo el día («9 dic») */
+function cuandoCorto(iso?: string | null) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return d.toDateString() === new Date().toDateString() ? `hoy ${d.toLocaleTimeString('es-DO', { hour: 'numeric', minute: '2-digit' })}` : d.toLocaleDateString('es-DO', { day: 'numeric', month: 'short' });
+}
 const diaCorto = (s?: string | null) => s ? new Date(s + 'T00:00').toLocaleDateString('es-DO', { day: 'numeric', month: 'short' }) : '';
 /* «Limpiar»: solo se quita de la lista de esta pantalla (en esta PC). Los datos siguen cargados en la base. */
 const CLAVE_LIMPIOS = 'importados-limpios';
 const claveHecho = (h: HechoEntrada) => h.fecha + '|' + h.archivo;
 const leerLimpios = (): string[] => { try { return JSON.parse(localStorage.getItem(CLAVE_LIMPIOS) || '[]'); } catch { return []; } };
+
+/** el historial: lo que anotó el servidor. Lo que quedó «esperando» y ya se juntó en una carga se muestra con el resultado de la carga. */
+function historialDe(ultimos: HechoEntrada[]): HechoEntrada[] {
+  const cargas = ultimos.filter(h => h.tipo === 'carga');
+  return ultimos.filter(h => h.tipo !== 'carga').map(h => {
+    const usada = cargas.filter(c => c.archivo.split(' + ').includes(h.archivo));
+    if (h.estado !== 'esperando' || !usada.length) return h;
+    if (h.tipo === 'existencia') return { ...h, estado: 'ok' as const, mensaje: usada[0].mensaje };
+    const per = usada[0].mensaje.match(/\(([^)]*días)\)/)?.[1];
+    return { ...h, estado: 'ok' as const, mensaje: `Ventas cargadas en ${usada.map(c => MODULOS[c.modulo as Modulo] ?? c.modulo).join(', ')}${per ? ` (${per})` : ''}.` };
+  });
+}
 
 type Reconocido = 'leyendo' | 'error' | HojaReconocida[];
 
@@ -173,8 +192,11 @@ function moduloDelNombre(nombre: string): Modulo | null {
   return /(^|[\s_-])ep([\s_.-]|$)|equipos?[\s_]propios/.test(n) ? 'ep' : /claro/.test(n) ? 'claro' : /acc(esorios)?([\s_.-]|$)/.test(n) ? 'acc' : null;
 }
 
-function AMano({ aviso, modulo }: { aviso: Aviso; modulo: Modulo }) {
+/** compacto: va en la barra de la pantalla principal (sin «Última hoja importada», que ya está en la barra).
+    soltados: Excel que se soltaron sobre la barra cerrada. */
+function AMano({ aviso, modulo, compacto = false, soltados, onSoltadosUsados }: { aviso: Aviso; modulo: Modulo; compacto?: boolean; soltados?: File[]; onSoltadosUsados?: () => void }) {
   const qc = useQueryClient();
+  const uid = useId();
   const qB = useQuery({ queryKey: ['bot'], queryFn: api.botEstado, refetchInterval: 10000 });
   const qE = useQuery({ queryKey: ['entrada'], queryFn: api.entrada, refetchInterval: 5000 });
   const qU = useQuery({ queryKey: ['ultimasHojas'], queryFn: api.ultimasHojas });
@@ -205,6 +227,8 @@ function AMano({ aviso, modulo }: { aviso: Aviso; modulo: Modulo }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => { if (cargado.current) void guardarElegidos(archivos); }, [archivos]);
+  useEffect(() => { if (soltados?.length) { agregar(soltados); onSoltadosUsados?.(); } // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [soltados]);
 
   const hoy = new Date(), ini = m ? new Date(hoy.getFullYear(), hoy.getMonth() - (m - 1), 1) : null;
   const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -248,22 +272,16 @@ function AMano({ aviso, modulo }: { aviso: Aviso; modulo: Modulo }) {
   };
 
   // el historial: lo que anotó el servidor. Lo que quedó «esperando» y ya se juntó en una carga se muestra con el resultado de la carga.
-  const ultimos = qE.data?.ultimos ?? [];
-  const cargas = ultimos.filter(h => h.tipo === 'carga');
-  const historial = ultimos.filter(h => h.tipo !== 'carga').map(h => {
-    const usada = cargas.filter(c => c.archivo.split(' + ').includes(h.archivo));
-    if (h.estado !== 'esperando' || !usada.length) return h;
-    if (h.tipo === 'existencia') return { ...h, estado: 'ok' as const, mensaje: usada[0].mensaje };
-    const per = usada[0].mensaje.match(/\(([^)]*días)\)/)?.[1];
-    return { ...h, estado: 'ok' as const, mensaje: `Ventas cargadas en ${usada.map(c => MODULOS[c.modulo as Modulo] ?? c.modulo).join(', ')}${per ? ` (${per})` : ''}.` };
-  });
+  const historial = historialDe(qE.data?.ultimos ?? []);
   const visibles = historial.filter(h => !limpios.has(claveHecho(h)));
   const limpiar = () => {
     const n = new Set([...limpios, ...historial.map(claveHecho)]);
     localStorage.setItem(CLAVE_LIMPIOS, JSON.stringify([...n].slice(-300)));
     setLimpios(n); marcarRecien(new Set());
+    limpiarPantallas(qU.data);   // y las pantallas quedan en blanco hasta importar las nuevas (el Histórico no)
+    aviso('Listo: las pantallas quedan limpias hasta que importes las hojas nuevas. El Histórico y la base no se tocan.', 'success');
   };
-  const verTodo = () => { localStorage.removeItem(CLAVE_LIMPIOS); setLimpios(new Set()); };
+  const verTodo = () => { localStorage.removeItem(CLAVE_LIMPIOS); setLimpios(new Set()); mostrarDeNuevo(); };
   const actualizar = async () => {
     setActualizando(true);
     try { await Promise.all([qE.refetch(), qU.refetch()]); } finally { setActualizando(false); }
@@ -271,13 +289,15 @@ function AMano({ aviso, modulo }: { aviso: Aviso; modulo: Modulo }) {
 
   const u = qU.data;
   const porModulo = (k: Modulo) => u?.cargas.find(c => c.modulo === k);
+  const lim = useLimpieza();
+  const hayLimpio = Object.keys(lim.cargas).length > 0 || !!lim.lista;
 
   return (
     <div className="space-y-5">
       {/* ---- lo que está en uso ahora ---- */}
-      <section aria-labelledby="ultimo-cargado">
+      {!compacto && <section aria-labelledby={uid + 'u'}>
         <div className="flex items-center gap-2 mb-2">
-          <h3 id="ultimo-cargado" className="font-bold">Última hoja importada</h3><span className="text-xs opacity-60">lo que la app está usando ahora</span>
+          <h3 id={uid + 'u'} className="font-bold">Última hoja importada</h3><span className="text-xs opacity-60">lo que la app está usando ahora</span>
           <button className="btn btn-ghost btn-xs border border-base-300 ml-auto" onClick={actualizar} disabled={actualizando} title="Vuelve a leer lo último que se importó">
             {actualizando ? <span className="loading loading-spinner loading-xs" /> : <Ico n="refresh" className="w-3.5 h-3.5" />}Actualizar</button>
         </div>
@@ -297,14 +317,14 @@ function AMano({ aviso, modulo }: { aviso: Aviso; modulo: Modulo }) {
             <div className="text-[11px] opacity-70 mt-1 truncate" title={u?.lista?.nombre}>{u?.lista ? u.lista.nombre : 'Todavía no se ha importado.'}</div>
           </div>
         </div>
-      </section>
+      </section>}
 
       {/* ---- soltar los Excel ---- */}
       <div role="button" tabIndex={0} aria-label="Elegir los Excel del ERP" onClick={() => input.current?.click()} onKeyDown={e => (e.key === 'Enter' || e.key === ' ') && input.current?.click()}
         onDragOver={e => { e.preventDefault(); setSobre(true); }} onDragLeave={() => setSobre(false)} onDrop={soltar}
-        className={`rounded-box border-2 border-dashed p-5 text-center cursor-pointer transition-colors duration-200 ${sobre ? 'border-primary bg-primary/5' : 'border-base-300 hover:border-primary/60'}`}>
-        <Ico n="upload" className="w-7 h-7 mx-auto opacity-60" />
-        <div className="font-semibold mt-2">Suelta aquí los Excel del ERP o haz clic para elegirlos</div>
+        className={`rounded-box border-2 border-dashed ${compacto ? 'p-3' : 'p-5'} text-center cursor-pointer transition-colors duration-200 ${sobre ? 'border-primary bg-primary/5' : 'border-base-300 hover:border-primary/60'}`}>
+        {!compacto && <Ico n="upload" className="w-7 h-7 mx-auto opacity-60" />}
+        <div className={`font-semibold ${compacto ? '' : 'mt-2'}`}>Suelta aquí los Excel del ERP o haz clic para elegirlos</div>
         <div className="text-xs opacity-70 mt-1">Ventas, existencia o lista de precios. Al elegirlos ves al momento qué trae cada uno.</div>
         <input ref={input} type="file" accept=".xlsx,.xls" multiple className="hidden" onChange={e => agregar(e.target.files)} />
       </div>
@@ -335,13 +355,13 @@ function AMano({ aviso, modulo }: { aviso: Aviso; modulo: Modulo }) {
       <p className="text-xs opacity-60 -mt-3">Si el nombre del Excel dice otro módulo (_claro, _ep, _acc), manda el nombre.{qE.data ? <> También puedes dejarlos en la carpeta <code className="bg-base-200 rounded px-1">{qE.data.ruta}</code>.</> : null}</p>
 
       {/* ---- lo que se importó ---- */}
-      <section aria-labelledby="importadas" aria-live="polite" className="rounded-box border border-base-300">
+      <section aria-labelledby={uid + 'i'} aria-live="polite" className="rounded-box border border-base-300">
         <div className="flex items-center gap-2 px-3 py-2 border-b border-base-300">
-          <h3 id="importadas" className="font-bold text-sm">Hojas importadas</h3><span className="text-xs opacity-60">{visibles.length ? `${visibles.length}` : ''}</span>
+          <h3 id={uid + 'i'} className="font-bold text-sm">Hojas importadas</h3><span className="text-xs opacity-60">{visibles.length ? `${visibles.length}` : ''}</span>
           <div className="ml-auto flex gap-1.5">
-            {limpios.size > 0 && historial.length > visibles.length && <button className="btn btn-ghost btn-xs" onClick={verTodo}>Ver las anteriores</button>}
-            <button className="btn btn-ghost btn-xs border border-base-300" onClick={limpiar} disabled={!visibles.length}
-              title="Quita estas filas de la lista. Solo es visual: los datos siguen cargados y no se borra nada de la base."><Ico n="x" className="w-3.5 h-3.5" />Limpiar</button>
+            {(limpios.size > 0 && historial.length > visibles.length || hayLimpio) && <button className="btn btn-ghost btn-xs" onClick={verTodo}>Ver las anteriores</button>}
+            <button className="btn btn-ghost btn-xs border border-base-300" onClick={limpiar} disabled={!visibles.length && hayLimpio}
+              title="Deja en blanco esta lista y las pantallas (Inicio, Comprar, Mover, Tiendas, Alertas, Precios) hasta que importes las hojas nuevas. El Histórico sigue igual y no se borra nada de la base."><Ico n="x" className="w-3.5 h-3.5" />Limpiar</button>
           </div>
         </div>
         {visibles.length ? <ul className="divide-y divide-base-300/70 max-h-72 overflow-y-auto fino">{visibles.map(h => { const t = h.tipo ? TIPO_HOJA[h.tipo] : null, nuevo = recien.has(claveHecho(h)); return (
@@ -360,8 +380,50 @@ function AMano({ aviso, modulo }: { aviso: Aviso; modulo: Modulo }) {
           : <div className="px-3 py-5 text-xs opacity-60 text-center">{historial.length ? 'Lista limpia. Lo que importes ahora aparece aquí.' : 'Todavía no se ha importado nada.'}</div>}
         {visibles.some(h => h.estado === 'esperando') && <div className="px-3 py-2 border-t border-base-300 text-xs opacity-70">«Espera su pareja»: las ventas y la existencia se cargan juntas. Importa la que falta.</div>}
       </section>
-      <Actualizar aviso={aviso} />
+      {!compacto && <Actualizar aviso={aviso} />}
     </div>
+  );
+}
+
+/* ---------- la barra de la pantalla principal ----------
+   Sin entrar a «Reportes»: lo último cargado de cada módulo con su fecha, lo último que se importó, «Actualizar»
+   y, al abrirla (o al soltar Excel encima), la importación a mano completa con «Hojas importadas» y «Limpiar». */
+export function BarraImportar({ aviso, modulo, puedeImportar }: { aviso: Aviso; modulo: Modulo; puedeImportar: boolean }) {
+  const qE = useQuery({ queryKey: ['entrada'], queryFn: api.entrada, refetchInterval: 5000 });
+  const qU = useQuery({ queryKey: ['ultimasHojas'], queryFn: api.ultimasHojas });
+  // «Importar» abre una ventana encima (overlay); lo elegido y no importado se recuerda aunque se cierre o se recargue
+  const [abierta, abrir] = useState(false);
+  const [soltados, setSoltados] = useState<File[] | undefined>();
+  const [sobre, setSobre] = useState(false);
+  const [actualizando, setActualizando] = useState(false);
+  const actualizar = async () => { setActualizando(true); try { await Promise.all([qE.refetch(), qU.refetch()]); } finally { setActualizando(false); } };
+  const u = qU.data;
+  const lim = useLimpieza();
+  const ultima = historialDe(qE.data?.ultimos ?? [])[0];
+  const soltar = (e: DragEvent) => { e.preventDefault(); setSobre(false); if (!puedeImportar) return; setSoltados([...e.dataTransfer.files]); abrir(true); };
+
+  return (
+    <section aria-label="Hojas del ERP" className={`mx-6 mt-2 rounded-xl transition-colors duration-200 ${sobre ? 'ring-2 ring-primary bg-primary/5' : ''}`}
+      onDragOver={e => { if (puedeImportar) { e.preventDefault(); setSobre(true); } }} onDragLeave={() => setSobre(false)} onDrop={soltar}>
+      {/* discreta: una línea de texto suave, sin tarjeta ni colores fuertes */}
+      <div className="flex items-center gap-x-3 text-xs opacity-60 hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200 min-h-7">
+        <span className="whitespace-nowrap" title={ultima ? `Lo último que se importó: ${ultima.archivo} · ${cuando(ultima.fecha)}\n${ultima.mensaje}` : undefined}>Hojas del ERP:</span>
+        {(Object.keys(MODULOS) as Modulo[]).map(k => { const c = u?.cargas.find(x => x.modulo === k); return (
+          <span key={k} title={c ? `${cuando(c.creado)}\nVentas: ${c.nombre_ventas}\nExistencia: ${c.nombre_existencia}` : 'Todavía no se ha importado'}
+            className={`whitespace-nowrap truncate ${k === modulo ? 'font-semibold' : ''}`}>
+            {MODULOS[k]} {!c ? 'sin datos' : moduloLimpio(lim, k, c.id) ? 'limpio' : cuandoCorto(c.creado)}</span>); })}
+        <span title={u?.lista ? `${cuando(u.lista.creado)}\n${u.lista.nombre}` : 'Todavía no se ha importado'} className="whitespace-nowrap truncate">
+          Precios {!u?.lista ? 'sin datos' : listaLimpia(lim, u.lista.creado) ? 'limpio' : cuandoCorto(u.lista.creado)}</span>
+        <div className="flex items-center gap-1 ml-auto shrink-0">
+          <button className="btn btn-ghost btn-xs btn-square" onClick={actualizar} disabled={actualizando} title="Actualizar: vuelve a leer lo último que se importó" aria-label="Actualizar">
+            {actualizando ? <span className="loading loading-spinner loading-xs" /> : <Ico n="refresh" className="w-3.5 h-3.5" />}</button>
+          {puedeImportar && <button className="btn btn-ghost btn-xs" onClick={() => abrir(true)} aria-haspopup="dialog">
+            <Ico n="upload" className="w-3.5 h-3.5" />Importar</button>}
+        </div>
+      </div>
+      {abierta && puedeImportar && <Ventana ceja="Reportes del ERP" titulo="Importar las hojas" sub="Ventas, existencia y lista de precios. Lo que importas se usa al momento; lo de antes pasa al Histórico." onCerrar={() => abrir(false)} ancho="max-w-3xl">
+        <div className="p-6 pt-4 overflow-y-auto fino"><AMano aviso={aviso} modulo={modulo} soltados={soltados} onSoltadosUsados={() => setSoltados(undefined)} /></div></Ventana>}
+    </section>
   );
 }
 

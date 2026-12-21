@@ -460,7 +460,7 @@ app.post('/api/entrada/carpeta', async req => {
 app.get('/api/nuevos', async () => ({ cargas: await D.cargasEnEspera(db), lista: await P.listaEnEspera(db) }));
 /** Lo último que se cargó y está en uso: por módulo (ventas + existencia) y la lista de precios del ERP. Solo lectura. */
 app.get('/api/ultimas-hojas', async () => ({
-  cargas: await db.q(`select distinct on (modulo) modulo, creado, desde::text as desde, hasta::text as hasta, dias, nombre_ventas, nombre_existencia, origen
+  cargas: await db.q(`select distinct on (modulo) id, modulo, creado, desde::text as desde, hasta::text as hasta, dias, nombre_ventas, nombre_existencia, origen
     from cargas where colocada order by modulo, creado desc`),
   lista: (await db.q('select nombre, creado from erp_listas where colocada order by creado desc limit 1'))[0] ?? null,
 }));

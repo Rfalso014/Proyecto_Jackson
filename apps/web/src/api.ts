@@ -76,7 +76,7 @@ export interface CargaEnEspera { id: number; modulo: Modulo; creado: string; des
   articulos: number; vendidas: number; existencia: number; actual: { desde: string | null; hasta: string | null; creado: string } | null }
 export interface HojaReporte { hoja: string; tipo: 'ventas' | 'existencia' | 'precios' | null; desde: string | null; hasta: string | null; filas: number }
 export interface Nuevos { cargas: CargaEnEspera[]; lista: { id: number; nombre: string; creado: string; resumen: { ep: number; claro: number; acc: number } } | null }
-export interface UltimasHojas { cargas: { modulo: Modulo; creado: string; desde: string | null; hasta: string | null; dias: number; nombre_ventas: string; nombre_existencia: string; origen: string | null }[]; lista: { nombre: string; creado: string } | null }
+export interface UltimasHojas { cargas: { id: number; modulo: Modulo; creado: string; desde: string | null; hasta: string | null; dias: number; nombre_ventas: string; nombre_existencia: string; origen: string | null }[]; lista: { nombre: string; creado: string } | null }
 export interface HojaReconocida { hoja: string; tipo: 'ventas' | 'existencia' | 'precios' | null; desde: string | null; hasta: string | null; filas: number }
 export interface EstadoEntrada { ruta: string; carpetaProcesados: string; carpetaErrores: string; revision: string | null; esperando: string[];
   pendientes: { archivo: string; tipo: string; modulo: string; desde?: string | null; hasta?: string | null; recibido?: string; origen?: string }[]; ultimos: HechoEntrada[]; errores: string[] }

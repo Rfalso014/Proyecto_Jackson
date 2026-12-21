@@ -16,6 +16,7 @@ import { Precios, preciosDePedido } from './componentes/Precios.tsx';
 import { AvisoNuevos, hayNuevos, useNuevos } from './componentes/Nuevos.tsx';
 import { AvisosLuis } from './componentes/TrasladosLuis.tsx';
 import { CambiarMiClave } from './componentes/Usuarios.tsx';
+import { listaLimpia, moduloLimpio, mostrarDeNuevo, useLimpieza } from './limpieza.ts';
 
 /* Lo que no se usa al abrir la web se descarga cuando se abre (la web abre más rápido). */
 const Tiendas = lazy(() => import('./componentes/Tiendas.tsx').then(m => ({ default: m.Tiendas })));
@@ -24,6 +25,7 @@ const Historico = lazy(() => import('./componentes/Historico.tsx').then(m => ({ 
 const Ajustes = lazy(() => import('./componentes/Ajustes.tsx').then(m => ({ default: m.Ajustes })));
 const Archivos = lazy(() => import('./componentes/Archivos.tsx').then(m => ({ default: m.Archivos })));
 const PrimerosPasos = lazy(() => import('./componentes/PrimerosPasos.tsx').then(m => ({ default: m.PrimerosPasos })));
+const BarraImportar = lazy(() => import('./componentes/VentanaReportes.tsx').then(m => ({ default: m.BarraImportar })));
 const VentanaReportes = lazy(() => import('./componentes/VentanaReportes.tsx').then(m => ({ default: m.VentanaReportes })));
 
 type Vista = 'resumen' | 'compra' | 'traslados' | 'tiendas' | 'alertas' | 'precios' | 'historico' | 'archivos' | 'ajustes';
@@ -113,6 +115,12 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
   }, [modulo, aviso]);
 
   const an = qAn.data;
+  // «Limpiar» (en Importar a mano): las pantallas quedan en blanco hasta importar hojas nuevas; el Histórico no se limpia
+  const lim = useLimpieza();
+  const qUlt = useQuery({ queryKey: ['ultimasHojas'], queryFn: api.ultimasHojas });
+  const limpio = !cargaVista && moduloLimpio(lim, modulo, an?.cargaId);
+  const preciosLimpios = limpio || listaLimpia(lim, qUlt.data?.lista?.creado);
+  const enBlanco = vista === 'precios' ? preciosLimpios : limpio && !['ajustes', 'historico', 'archivos'].includes(vista);
   // la primera vez (el módulo no tiene datos): se abren solos los primeros pasos, una vez por sesión
   useEffect(() => {
     if (an && !an.cargaId && !soloLectura && !sessionStorage.getItem('primerosVistos')) { sessionStorage.setItem('primerosVistos', '1'); setPrimeros(true); }
@@ -148,13 +156,13 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
   const g = sel && an ? an.modelos.find(m => m.id === sel) : null;
   /* números del menú: lo que espera en cada sección */
   const cuentas = useMemo(() => {
-    if (!estado || !estado.an.cargaId) return {} as Partial<Record<Vista, number>>;
+    if (!estado || !estado.an.cargaId || limpio) return {} as Partial<Record<Vista, number>>;
     const { modelos: ms, ctx: cx } = estado;
     const urge = ms.filter(x => x.c.prioridad === 'Urge').length;
     const movs = todosLosTraslados(cx, ms.map(x => x.g), estado.lineas, true).reduce((a, x) => a + x.moves.length, 0);
     const tiendasCero = cx.tiendas.filter((t, i) => t.activa && !t.especial && t.zona !== 'Almacén' && ms.some(x => x.c.porTienda[i]?.estado === 'quiebre')).length;
     return { compra: urge, traslados: movs, tiendas: tiendasCero } as Partial<Record<Vista, number>>;
-  }, [estado]);
+  }, [estado, limpio]);
   const salir = async () => { setMenuYo(false); await api.logout().catch(() => null); await cambioDeSesion(qc); };
   const irVista = (v: Vista) => { setVista(v); setSel(null); };
   const fechaDatos = an?.creado ? new Date(an.creado).toLocaleDateString('es-DO', { day: 'numeric', month: 'short' }) : null;
@@ -185,7 +193,7 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
           <div className="flex flex-col gap-1.5 pt-2">
             {!soloLectura && <button className={`datos ${nuevos ? 'nuevo' : ''} ${vista === 'archivos' ? 'ring-2 ring-primary' : ''}`} onClick={() => irVista('archivos')} title="Reportes del ERP: el bot que los baja y los archivos">
               <span className="punto" style={an?.cargaId || nuevos ? undefined : { background: 'var(--color-warning)', boxShadow: 'none' }} />
-              <span className="txt">{nuevos ? <><b>Hay reportes nuevos</b>Toca para verlos</> : an?.cargaId ? <><b>Datos al día</b>Reportes del {fechaDatos}</> : <><b>Sin reportes</b>Toca para cargarlos</>}</span></button>}
+              <span className="txt">{nuevos ? <><b>Hay reportes nuevos</b>Toca para verlos</> : limpio ? <><b>Pantallas limpias</b>Importa las hojas nuevas</> : an?.cargaId ? <><b>Datos al día</b>Reportes del {fechaDatos}</> : <><b>Sin reportes</b>Toca para cargarlos</>}</span></button>}
             {!soloLectura && <a href="#ajustes" onClick={e => { e.preventDefault(); irVista('ajustes'); }} className={`ir ${vista === 'ajustes' ? 'activa' : ''}`} title={PARA.ajustes}
               aria-current={vista === 'ajustes' ? 'page' : undefined}><Ico n="gear" /><span className="txt">Ajustes</span></a>}
             {usuario && <div className="yo" ref={yoRef}>
@@ -221,6 +229,7 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
         {miClave && <CambiarMiClave aviso={aviso} onCerrar={() => setMiClave(false)} />}
         <AvisoNuevos aviso={aviso} soloLectura={soloLectura} onColocado={() => setCargaVista(null)} />
         <AvisosLuis aviso={aviso} />
+        {vista !== 'ajustes' && <Suspense fallback={null}><BarraImportar aviso={aviso} modulo={modulo} puedeImportar={!soloLectura} /></Suspense>}
 
         {qAn.isError ? <div className="p-10"><div className="alert alert-error">No se pudo cargar el análisis: {(qAn.error as Error).message}</div></div>
           : !estado ? <Cargando texto="Cargando análisis…" />
@@ -230,6 +239,18 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
                 <h1 className="text-3xl font-extrabold tracking-tight">Todavía no hay datos de <span className="grad-text">{MODULOS[modulo]}</span></h1>
                 <p className="opacity-70 text-sm mt-1">La app se alimenta de tres reportes del ERP: ventas, existencia y la lista de precios. Enséñale al bot a sacarlos una vez y después los baja solo.</p></div>
               {!soloLectura && <button className="btn btn-primary" onClick={() => setPrimeros(true)}><Ico n="record" className="w-4 h-4" />Grabar los reportes</button>}
+            </div>)
+          : enBlanco ? (
+            <div className="px-6 pt-6 pb-16 max-w-3xl">
+              <div className="tarjeta p-6">
+                <h1 className="text-2xl font-extrabold tracking-tight">Pantalla limpia</h1>
+                <p className="opacity-70 text-sm mt-1">Quitaste de la vista las hojas de antes{vista === 'precios' ? ' (también la lista de precios)' : ` de ${MODULOS[modulo]}`}. Importa las hojas nuevas con «Importar Excel» arriba y aparecen aquí.
+                  Lo de antes sigue guardado: lo ves en el Histórico.</p>
+                <div className="flex gap-2 mt-4 flex-wrap">
+                  <button className="btn btn-sm btn-ghost border border-base-300" onClick={() => irVista('historico')}><Ico n="clock" className="w-4 h-4" />Ver el Histórico</button>
+                  <button className="btn btn-sm btn-ghost border border-base-300" onClick={mostrarDeNuevo} title="Vuelve a mostrar los datos de antes en todas las pantallas">Volver a mostrar los datos de antes</button>
+                </div>
+              </div>
             </div>)
           : <Ctx.Provider value={estado}>
               {cargaVista && <div role="alert" className="alert alert-soft alert-info mx-6 mt-4 text-sm"><Ico n="clock" />Estás viendo la carga del {new Date(an?.creado ?? Date.now()).toLocaleDateString('es-DO', { day: 'numeric', month: 'long' })}, no la última.<button className="btn btn-xs ml-auto" onClick={() => setCargaVista(null)}>Volver a la actual</button></div>}
@@ -246,7 +267,7 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
               </Suspense>
             </Ctx.Provider>}
 
-        {estado && an?.cargaId && vista === 'compra' && (
+        {estado && an?.cargaId && !enBlanco && vista === 'compra' && (
           <div className="pedido-bar">
             <div className="w-10 h-10 rounded-xl grad grid place-items-center text-white shrink-0"><Ico n="cart" /></div>
             <div>
