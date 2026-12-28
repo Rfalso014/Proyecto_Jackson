@@ -59,14 +59,14 @@ export function Diferencia({ dif, pct, chico = false }: { dif: number; pct?: num
 }
 
 /* ---------- historia de un equipo (en la tabla de comparativa, al abrir un equipo) ---------- */
-export function HistorialEquipo({ modulo, equipoId, equipoDe, nombre }: { modulo: Modulo; equipoId: string; equipoDe: EquipoDe; nombre: string }) {
+export function HistorialEquipo({ modulo, equipoId, equipoDe, nombre, tuLista }: { modulo: Modulo; equipoId: string; equipoDe: EquipoDe; nombre: string; tuLista?: string }) {
   const q = useRegistroPrecios(modulo);
   const filas = useMemo(() => enriquecer(q.data ?? [], equipoDe).filter(f => f.eq === equipoId), [q.data, equipoDe, equipoId]);
   if (q.isLoading) return null;
-  return <HistoriaDe filas={filas} titulo={nombre} />;
+  return <HistoriaDe filas={filas} titulo={nombre} tuLista={tuLista} />;
 }
 
-function HistoriaDe({ filas, titulo: tit }: { filas: Fila[]; titulo: string }) {
+function HistoriaDe({ filas, titulo: tit, tuLista = ERP }: { filas: Fila[]; titulo: string; tuLista?: string }) {
   // por suplidor, del más viejo al más nuevo
   const grupos = new Map<string, Fila[]>();
   for (const f of [...filas].sort((a, b) => Date.parse(a.visto) - Date.parse(b.visto))) {
@@ -87,7 +87,7 @@ function HistoriaDe({ filas, titulo: tit }: { filas: Fila[]; titulo: string }) {
         return (
           <div key={s.fuente + s.nombre} className="rounded-lg border border-base-300 bg-base-100 p-3">
             <div className="flex items-center gap-2">
-              <b className="text-sm">{s.fuente}</b>{s.fuente !== ERP && <span className="text-[10px] opacity-60 truncate" title={s.nombre}>“{s.nombre}”</span>}
+              <b className="text-sm">{s.fuente === ERP ? tuLista : s.fuente}</b>{s.fuente !== ERP && <span className="text-[10px] opacity-60 truncate" title={s.nombre}>“{s.nombre}”</span>}
               <span className="ml-auto num font-bold">{rd(s.ultimo.precio)}</span></div>
             <div className="flex items-center gap-3 mt-1">
               <Linea valores={s.fs.map(f => f.precio)} />

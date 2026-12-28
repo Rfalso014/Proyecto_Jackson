@@ -2,7 +2,9 @@
    Igual que el programa «Lista de precios»: cada lista tiene suplidor y vigencia; se compara con la anterior del
    mismo suplidor por la «clave» del modelo (sin mayúsculas, tildes ni espacios). */
 
-export interface FilaFoto { marca: string; modelo: string; precio: number | null }
+import { claveCodigo } from './codigos.ts';
+
+export interface FilaFoto { marca: string; modelo: string; precio: number | null; codigo?: string | null }
 export interface FilaComparada extends FilaFoto { antes: number | null; nuevo: boolean }
 
 /** El modelo para comparar: «A16 128GB / 4» y «a16 128gb/4» son el mismo. */
@@ -18,14 +20,17 @@ export function nombreParaComparar(marca: string, modelo: string): string {
   return t.toLowerCase().includes(primera) ? t : `${m} ${t}`;
 }
 
+/** Qué fila es: por su código si la lista lo trae (los catálogos en PDF); si no, por el modelo. */
+const cualEs = (f: FilaFoto) => { const c = claveCodigo(f.codigo); return c ? '#' + c : claveFila(f.modelo); };
+
 /** Cada fila con su precio en la lista anterior (null si no estaba) y lo que ya no está. */
 export function compararConAnterior(filas: FilaFoto[], anteriores: FilaFoto[] | null): { filas: FilaComparada[]; quitados: FilaFoto[] } {
   if (!anteriores) return { filas: filas.map(f => ({ ...f, antes: null, nuevo: false })), quitados: [] };
-  const antes = new Map(anteriores.map(f => [claveFila(f.modelo), f]));
-  const ahora = new Set(filas.map(f => claveFila(f.modelo)));
+  const antes = new Map(anteriores.map(f => [cualEs(f), f]));
+  const ahora = new Set(filas.map(cualEs));
   return {
-    filas: filas.map(f => { const a = antes.get(claveFila(f.modelo)); return { ...f, antes: a?.precio ?? null, nuevo: !a }; }),
-    quitados: anteriores.filter(f => !ahora.has(claveFila(f.modelo))),
+    filas: filas.map(f => { const a = antes.get(cualEs(f)); return { ...f, antes: a?.precio ?? null, nuevo: !a }; }),
+    quitados: anteriores.filter(f => !ahora.has(cualEs(f))),
   };
 }
 

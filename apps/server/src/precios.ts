@@ -107,7 +107,7 @@ export async function leerPagina(u: string): Promise<{ estado: EstadoLectura; de
 
 /* ---------------- base de datos ---------------- */
 export interface Fuente { id: number; nombre: string; url: string; grupo: Grupo; activo: boolean; estado: EstadoLectura | null; detalle: string | null; leida: string | null; tipo: 'enlace' | 'foto'; vigencia?: string | null; listaId?: number | null }
-export interface ItemPrecio { id: number; fuente: number; nombre: string; precio: number; anterior: number | null; visto: string; modulo: string | null; modeloId: string | null; vinculo: 'pendiente' | 'confirmado' | 'ignorado' }
+export interface ItemPrecio { id: number; fuente: number; nombre: string; precio: number; anterior: number | null; visto: string; modulo: string | null; modeloId: string | null; vinculo: 'pendiente' | 'confirmado' | 'ignorado'; codigo: string | null }
 
 /** Enlaces del grupo del módulo y sus productos: los pendientes de vincular y los vinculados a este módulo. */
 export async function listar(db: Db, modulo: Modulo) {
@@ -116,16 +116,19 @@ export async function listar(db: Db, modulo: Modulo) {
     from precio_fuentes f left join lateral (select id, vigencia from precio_listas where fuente_id = f.id order by vigencia desc nulls last, id desc limit 1) l on true
     where f.grupo = $1 order by f.nombre`, [grupo]);
   const items = await db.q<ItemPrecio>(`
-    select i.id, i.fuente_id as fuente, i.nombre, i.precio::float8 as precio, i.visto, i.modulo, i.modelo_id as "modeloId", i.vinculo,
+    select i.id, i.fuente_id as fuente, i.nombre, i.precio::float8 as precio, i.codigo, i.visto, i.modulo, i.modelo_id as "modeloId", i.vinculo,
       (select r.anterior::float8 from precio_registro r where r.fuente_id = i.fuente_id and r.nombre = i.nombre order by r.visto desc, r.id desc limit 1) as anterior
     from precio_items i join precio_fuentes f on f.id = i.fuente_id
     where f.grupo = $1 and (i.vinculo = 'pendiente' or i.modulo = $2) order by i.nombre`, [grupo, modulo]);
   const [lista] = await db.q<{ nombre: string; creado: string; resumen: unknown }>('select nombre, creado, resumen from erp_listas where colocada order by creado desc limit 1');
-  const erp = await db.q<{ codigo: string; descripcion: string; base: string; importe: number; marca: string; tipo: string; red: string }>(
-    'select codigo, descripcion, base, importe::float8 as importe, marca, tipo, red from erp_precios where modulo = $1 order by base, codigo', [modulo]);
+  const erp = await db.q<{ codigo: string; descripcion: string; base: string; importe: number; marca: string; tipo: string; red: string; costo: number | null }>(
+    `select p.codigo, p.descripcion, p.base, p.importe::float8 as importe, p.marca, p.tipo, p.red, c.costo::float8 as costo
+     from erp_precios p left join erp_costos c on c.modulo = p.modulo and c.codigo = p.codigo where p.modulo = $1 order by p.base, p.codigo`, [modulo]);
   const memoria = await db.q<{ huella: string; modeloId: string | null; vinculo: 'confirmado' | 'ignorado'; ejemplo: string; creado: string }>(
     'select huella, modelo_id as "modeloId", vinculo, ejemplo, creado from precio_memoria where modulo = $1 order by creado desc', [modulo]);
-  return { grupo, fuentes, items, lista: lista ?? null, erp, memoria };
+  // contra qué se comparan los suplidores: en Accesorios, tu costo (si la lista cargada ya lo trae); en lo demás, tu precio
+  const contra: 'costo' | 'precio' = modulo === 'acc' && erp.some(a => a.costo != null) ? 'costo' : 'precio';
+  return { grupo, modulo, contra, fuentes, items, lista: lista ?? null, erp, memoria };
 }
 
 /** Sube la lista de precios del ERP: reemplaza la anterior entera. */
@@ -146,7 +149,7 @@ export async function anotarPrecio(q: Q, f: { id: number; nombre: string; grupo:
 async function anotarErp(q: Q, articulos: { modulo: string; codigo: string; descripcion: string; importe: number }[]) {
   const ult = new Map((await q<{ codigo: string; precio: number }>(
     'select distinct on (codigo) codigo, precio::float8 as precio from precio_registro where fuente_id is null order by codigo, visto desc, id desc')).map(r => [r.codigo, r.precio]));
-  const nuevos = articulos.filter(a => ult.get(a.codigo) !== a.importe);
+  const nuevos = articulos.filter(a => a.importe > 0 && ult.get(a.codigo) !== a.importe);
   const c = sinCambios();
   for (let k = 0; k < nuevos.length; k += 200) {
     const parte = nuevos.slice(k, k + 200);
@@ -165,8 +168,8 @@ export async function registroPrecios(db: Db, modulo: Modulo) {
 
 export async function guardarListaErp(db: Db, nombre: string, datos: Uint8Array, enEspera = false) {
   const r = leerListaErp(datos);
-  if (!r.articulos.length && !r.costos.length) throw err('La lista no trae artículos con precio (columna "importe") ni costos de Claro (columna "costo").');
-  const resumen = { filas: r.filas, sinPrecio: r.sinPrecio, ep: r.articulos.filter(a => a.modulo === 'ep').length, claro: r.articulos.filter(a => a.modulo === 'claro').length, acc: r.articulos.filter(a => a.modulo === 'acc').length, costoClaro: r.costos.length };
+  if (!r.articulos.length && !r.costos.length) throw err('La lista no trae artículos con precio (columna "importe") ni costos (columna "costo").');
+  const resumen = { filas: r.filas, sinPrecio: r.sinPrecio, ep: r.articulos.filter(a => a.modulo === 'ep').length, claro: r.articulos.filter(a => a.modulo === 'claro').length, acc: r.articulos.filter(a => a.modulo === 'acc').length, costoClaro: r.costos.filter(c => c.modulo === 'claro').length, costoAcc: r.costos.filter(c => c.modulo === 'acc').length };
   if (enEspera && !(await db.q('select 1 from erp_listas where colocada limit 1')).length) enEspera = false;   // la primera lista se usa ya
   if (enEspera) {   // llegó sola: se guarda el archivo y se aplica al pulsar «Actualizar»
     await db.tx(async q => {
@@ -186,7 +189,7 @@ export async function guardarListaErp(db: Db, nombre: string, datos: Uint8Array,
     await q('delete from erp_costos');
     for (let k = 0; k < r.costos.length; k += 300) {
       const parte = r.costos.slice(k, k + 300);
-      await q(`insert into erp_costos (codigo, costo, fecha) values ${parte.map((_, j) => `($${j * 3 + 1},$${j * 3 + 2},$${j * 3 + 3})`).join(',')}`, parte.flatMap(c => [c.codigo, c.costo, c.fecha || null]));
+      await q(`insert into erp_costos (modulo, codigo, costo, fecha) values ${parte.map((_, j) => `($${j * 4 + 1},$${j * 4 + 2},$${j * 4 + 3},$${j * 4 + 4})`).join(',')}`, parte.flatMap(c => [c.modulo, c.codigo, c.costo, c.fecha || null]));
     }
     await q('insert into erp_listas (nombre, resumen) values ($1,$2)', [nombre.slice(0, 200), JSON.stringify(resumen)]);
     Object.assign(resumen, { cambios: await anotarErp(q, r.articulos) });
@@ -197,7 +200,7 @@ export async function guardarListaErp(db: Db, nombre: string, datos: Uint8Array,
 /** Costo (sin ITBIS) de cada equipo de Claro, de la última lista del ERP colocada. */
 export async function costosClaro(db: Db) {
   const [lista] = await db.q<{ nombre: string; creado: string }>('select nombre, creado from erp_listas where colocada order by creado desc limit 1');
-  const filas = await db.q<{ codigo: string; costo: number; fecha: string | null }>('select codigo, costo::float8 as costo, fecha from erp_costos');
+  const filas = await db.q<{ codigo: string; costo: number; fecha: string | null }>(`select codigo, costo::float8 as costo, fecha from erp_costos where modulo = 'claro'`);
   return { lista: lista ?? null, costos: Object.fromEntries(filas.map(f => [f.codigo, { costo: f.costo, fecha: f.fecha }])) as Record<string, { costo: number; fecha: string | null }> };
 }
 
@@ -252,7 +255,7 @@ export async function borrarFuente(db: Db, id: number) {
     if (!f) throw err('Suplidor no encontrado', 404);
     const datos: Record<string, unknown[]> = {};
     for (const [t, cond] of TABLAS_SUPLIDOR) datos[t] = (await q<{ f: unknown[] }>(`select coalesce(jsonb_agg(to_jsonb(x)), '[]'::jsonb) as f from ${t} x where ${cond}`, [id]))[0].f;
-    const detalle = f.tipo === 'foto' ? `${datos.precio_listas.length} lista(s) por foto` : `${datos.precio_items.length} precio(s) de su página`;
+    const detalle = f.tipo === 'foto' ? `${datos.precio_listas.length} lista(s) por foto o PDF` : `${datos.precio_items.length} precio(s) de su página`;
     await q('insert into papelera (tipo, grupo, nombre, detalle, datos) values ($1,$2,$3,$4,$5)', ['suplidor', f.grupo, f.nombre, detalle, JSON.stringify(datos)]);
     await q('delete from precio_fuentes where id = $1', [id]);   // borra en cascada sus listas, precios e historial
     return f;

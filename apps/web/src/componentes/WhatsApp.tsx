@@ -5,7 +5,7 @@ import { useEstado } from '../estado.ts';
 import { PantallaCarga, type PasoCarga } from './Carga.tsx';
 import { Ico } from './ui.tsx';
 
-/* WhatsApp Web en «Comparativa de precios»: se vincula una vez con el QR y «Buscar imágenes» trae las fotos nuevas
+/* WhatsApp Web en «Comparativa de precios»: se vincula una vez con el QR y «Buscar imágenes» trae las fotos y los PDF nuevos
    de los números de los suplidores (las que llegan con la app conectada se guardan solas). Cada foto se lee y se revisa
    con la pantalla de siempre («Leer y revisar»). La conexión vive en el servidor: es una sola para toda la app.
    La app solo lee los chats, nunca envía. */
@@ -66,11 +66,11 @@ export function useAvisosRepetidas() {
     if (nuevas.length === 1) {
       const r = nuevas[0];
       aviso(r.igualA === 'pendiente'
-        ? `Imagen repetida de ${telefono(r.numero)}: es la misma que ya está esperando para leer (llegó ${cuando(r.fechaOriginal)}). No se agregó otra vez.`
-        : `Imagen repetida de ${telefono(r.numero)}: es la misma que ya leíste ${cuando(r.fechaOriginal)}. Está en «Por hacer» por si quieres leerla otra vez.`, 'warning');
+        ? `Lista repetida de ${telefono(r.numero)}: es la misma que ya está esperando para leer (llegó ${cuando(r.fechaOriginal)}). No se agregó otra vez.`
+        : `Lista repetida de ${telefono(r.numero)}: es la misma que ya leíste ${cuando(r.fechaOriginal)}. Está en «Por hacer» por si quieres leerla otra vez.`, 'warning');
     } else {
       const pend = nuevas.filter(r => r.igualA === 'pendiente').length, leidas = nuevas.length - pend;
-      aviso(`${nuevas.length} imágenes repetidas de WhatsApp: ${[pend && `${pend} ya estaba${pend === 1 ? '' : 'n'} esperando para leer (no se agregaron otra vez)`, leidas && `${leidas} ya se había${leidas === 1 ? '' : 'n'} leído (están en «Por hacer»)`].filter(Boolean).join(' y ')}.`, 'warning');
+      aviso(`${nuevas.length} listas repetidas de WhatsApp: ${[pend && `${pend} ya estaba${pend === 1 ? '' : 'n'} esperando para leer (no se agregaron otra vez)`, leidas && `${leidas} ya se había${leidas === 1 ? '' : 'n'} leído (están en «Por hacer»)`].filter(Boolean).join(' y ')}.`, 'warning');
     }
   }, [data?.repetidas, aviso]);
 }
@@ -88,7 +88,7 @@ export function useBuscarWa() {
     try {
       const r = await api.whatsappBuscar(dias);
       await qc.invalidateQueries({ queryKey: ['whatsapp-fotos'] }); await qc.invalidateQueries({ queryKey: ['whatsapp'] });
-      if (r.nuevas || !r.repetidas) aviso(r.nuevas ? `${r.nuevas} foto${r.nuevas === 1 ? '' : 's'} nueva${r.nuevas === 1 ? '' : 's'} de WhatsApp.` : `No hay fotos nuevas de los últimos ${r.dias} días.`, r.nuevas ? 'success' : 'info');
+      if (r.nuevas || !r.repetidas) aviso(r.nuevas ? `${r.nuevas} lista${r.nuevas === 1 ? '' : 's'} nueva${r.nuevas === 1 ? '' : 's'} de WhatsApp (fotos y PDF).` : `No hay fotos ni PDF nuevos de los últimos ${r.dias} días.`, r.nuevas ? 'success' : 'info');
       setAvisos(r.errores);
     } catch (e) { aviso((e as Error).message, 'error'); } finally { setBuscando(false); }
   };
@@ -179,7 +179,7 @@ function Numeros({ datos, fuentes, onCerrar }: { datos: EstadoWa; fuentes: Fuent
     } catch (e) { aviso((e as Error).message, 'error'); } finally { setOcupado(false); }
   };
   const quitar = async (id: number, n: string) => {
-    if (!confirm(`¿Quitar el número ${n}? Ya no se buscarán sus fotos.`)) return;
+    if (!confirm(`¿Quitar el número ${n}? Ya no se buscarán sus fotos ni sus PDF.`)) return;
     try { await api.whatsappQuitarNumero(id); await qc.invalidateQueries({ queryKey: ['whatsapp'] }); } catch (e) { aviso((e as Error).message, 'error'); }
   };
   return (
@@ -189,7 +189,7 @@ function Numeros({ datos, fuentes, onCerrar }: { datos: EstadoWa; fuentes: Fuent
           <Ico n="phone" className="w-5 h-5" /><h3 className="font-bold text-lg flex-1">Números de WhatsApp</h3>
           <button className="btn btn-sm btn-ghost btn-square" onClick={onCerrar} aria-label="Cerrar"><Ico n="x" className="w-4 h-4" /></button>
         </div>
-        <p className="text-sm opacity-70 mb-3">Solo se buscan fotos de estos números. Cada uno se une a su suplidor por foto, así la lista ya sabe de quién es.</p>
+        <p className="text-sm opacity-70 mb-3">Solo se buscan fotos y PDF de estos números. Cada uno se une a su suplidor, así la lista ya sabe de quién es.</p>
         {datos.numeros.length ? (
           <table className="table table-sm">
             <thead><tr><th>Número</th><th>Quién es</th><th>Suplidor</th><th /></tr></thead>
@@ -209,7 +209,7 @@ function Numeros({ datos, fuentes, onCerrar }: { datos: EstadoWa; fuentes: Fuent
             <select className="select select-sm w-52" value={sup} onChange={e => setSup(e.target.value)}>
               {porFoto.map(f => <option key={f.id} value={f.id}>{f.nombre}</option>)}
               <option value="">Sin suplidor (lo eliges al revisar)</option>
-              <option value="nuevo">+ Nuevo suplidor por foto…</option>
+              <option value="nuevo">+ Nuevo suplidor…</option>
             </select></label>
           {sup === 'nuevo' && <label className="form-control"><span className="text-xs opacity-60 mb-1">Nombre del suplidor</span>
             <input className="input input-sm w-44" autoFocus value={nuevo} onChange={e => setNuevo(e.target.value)} /></label>}
@@ -252,8 +252,8 @@ export function TarjetaWhatsApp({ fuentes, onConectar }: { fuentes: FuentePrecio
       <div className="flex items-center gap-2 flex-wrap"><Ico n="whatsapp" className="w-4 h-4 text-[#1fa855] dark:text-[#25d366]" /><b>WhatsApp</b>
         <span className="text-sm opacity-70"><EstadoWhatsApp />{data.estado === 'conectado' && data.numero ? ` · ${telefono(data.numero)}` : ''}</span></div>
       {conectando && data.paso === 'cargando' && data.carga != null && <progress className="progress progress-success w-full" value={data.carga} max={100} aria-label="Cargando chats" />}
-      <p className="text-sm opacity-70">{data.estado === 'conectado' ? `Trae las fotos de ${data.numeros.length} número${data.numeros.length === 1 ? '' : 's'}. Las que llegan se guardan solas.`
-        : 'Vincula el WhatsApp que recibe las listas: la app busca las fotos de los números de tus suplidores.'}
+      <p className="text-sm opacity-70">{data.estado === 'conectado' ? `Trae las fotos y los PDF de ${data.numeros.length} número${data.numeros.length === 1 ? '' : 's'}. Las que llegan se guardan solas.`
+        : 'Vincula el WhatsApp que recibe las listas: la app busca las fotos y los PDF de los números de tus suplidores.'}
         {data.error && data.estado === 'apagado' ? <span className="block text-error">{data.error}</span> : null}</p>
       <div className="flex gap-2 flex-wrap mt-auto">
         {data.estado !== 'conectado' && <button className={`btn btn-sm editable ${verde}`} onClick={onConectar}>
@@ -292,7 +292,7 @@ export function FotosWhatsApp({ wa, onLeer, onLeerTodas, onLista, onConectar }: 
           {abriendo === -1 ? <span className="loading loading-spinner loading-xs" /> : <Ico n="camera" className="w-4 h-4" />}Leer todas ({nuevas.length})</button>}
         {conectado ? <>
           <button className={`btn btn-sm editable ${verde}`} disabled={wa.buscando || data.buscando} onClick={wa.buscar}>
-            {wa.buscando || data.buscando ? <span className="loading loading-spinner loading-xs" /> : <Ico n="search" className="w-4 h-4" />}{wa.buscando || data.buscando ? 'Buscando…' : 'Buscar imágenes'}</button>
+            {wa.buscando || data.buscando ? <span className="loading loading-spinner loading-xs" /> : <Ico n="search" className="w-4 h-4" />}{wa.buscando || data.buscando ? 'Buscando…' : 'Buscar fotos y PDF'}</button>
           <label className="text-xs opacity-70 flex items-center gap-1.5">de los últimos
             <select className="select select-xs w-24" value={wa.dias} onChange={e => wa.setDias(Number(e.target.value))}>
               {DIAS.map(d => <option key={d} value={d}>{d} días</option>)}</select></label>
@@ -310,26 +310,28 @@ export function FotosWhatsApp({ wa, onLeer, onLeerTodas, onLista, onConectar }: 
           {[...nuevas, ...leidas].map(f => (
             <div key={f.id} className={`rounded-box bg-base-200 border border-base-300 overflow-hidden flex flex-col ${f.estado === 'leida' ? 'opacity-70' : ''}`}>
               {f.estado === 'nueva'
-                ? <img src={`/api/whatsapp/fotos/${f.id}/archivo`} alt={`Foto de ${f.suplidor ?? f.numero}`} loading="lazy" className="h-32 w-full object-cover object-top bg-base-300" />
+                ? f.pdf ? <a href={`/api/whatsapp/fotos/${f.id}/archivo`} target="_blank" rel="noopener noreferrer" className="h-32 grid place-content-center justify-items-center gap-1 bg-base-300 text-sm font-semibold hover:opacity-80" title="Abrir el PDF en otra pestaña">
+                  <Ico n="archivo" className="w-10 h-10 opacity-60" />PDF</a>
+                : <img src={`/api/whatsapp/fotos/${f.id}/archivo`} alt={`Foto de ${f.suplidor ?? f.numero}`} loading="lazy" className="h-32 w-full object-cover object-top bg-base-300" />
                 : <div className="h-14 grid place-items-center bg-success/10 text-success"><Ico n="check" className="w-6 h-6" /></div>}
               <div className="p-2.5 text-sm flex-1">
                 <div className="font-semibold truncate">{f.suplidor ?? telefono(f.numero)} {f.quien && <span className="badge badge-ghost badge-sm font-normal">{f.quien}</span>}</div>
                 <div className="text-xs opacity-60 truncate" title={f.texto}>{cuando(f.fecha)} · {f.estado === 'leida' ? 'ya leída: guardada como lista' : f.texto ? `«${f.texto}»` : 'sin texto'}</div>
-                {f.yaLeida && <div className="text-xs text-warning mt-0.5">Es la misma imagen que leíste {cuando(f.yaLeida)}</div>}
+                {f.yaLeida && <div className="text-xs text-warning mt-0.5">Es {f.pdf ? 'el mismo PDF' : 'la misma imagen'} que leíste {cuando(f.yaLeida)}</div>}
               </div>
               <div className="px-2.5 pb-2.5 flex gap-1.5">
                 {f.estado === 'nueva' ? <>
                   <button className="btn btn-xs btn-primary editable" disabled={abriendo != null} onClick={() => leer(f)}>
-                    {abriendo === f.id ? <span className="loading loading-spinner loading-xs" /> : <Ico n="camera" className="w-3.5 h-3.5" />}Leer y revisar</button>
+                    {abriendo === f.id ? <span className="loading loading-spinner loading-xs" /> : <Ico n={f.pdf ? 'archivo' : 'camera'} className="w-3.5 h-3.5" />}Leer y revisar</button>
                   <button className="btn btn-xs btn-ghost border border-base-300 editable" onClick={() => descartar(f)}>No es lista</button>
                 </> : f.listaId && <button className="btn btn-xs btn-ghost border border-base-300" onClick={() => onLista(f.listaId!)}><Ico n="list" className="w-3.5 h-3.5" />Ver lista</button>}
               </div>
             </div>))}
         </div>
-      ) : conectado && <div className="text-sm opacity-60">No hay fotos nuevas. Las que te manden tus suplidores aparecen aquí solas.</div>}
-      {wa.buscando && <PantallaCarga titulo="Buscando imágenes en WhatsApp" icono={<span className="loading loading-spinner loading-md text-[#1fa855]" />}
-        pasos={[{ texto: `Cargando los chats de ${data.numeros.length} número${data.numeros.length === 1 ? '' : 's'}`, estado: 'ahora', detalle: `Fotos de los últimos ${wa.dias} días. WhatsApp a veces tarda en traer los mensajes viejos.` },
-          { texto: 'Guardando las fotos nuevas', estado: 'luego' }]} />}
+      ) : conectado && <div className="text-sm opacity-60">No hay fotos ni PDF nuevos. Los que te manden tus suplidores aparecen aquí solos.</div>}
+      {wa.buscando && <PantallaCarga titulo="Buscando fotos y PDF en WhatsApp" icono={<span className="loading loading-spinner loading-md text-[#1fa855]" />}
+        pasos={[{ texto: `Cargando los chats de ${data.numeros.length} número${data.numeros.length === 1 ? '' : 's'}`, estado: 'ahora', detalle: `Fotos y PDF de los últimos ${wa.dias} días. WhatsApp a veces tarda en traer los mensajes viejos.` },
+          { texto: 'Guardando lo nuevo', estado: 'luego' }]} />}
     </div>
   );
 }

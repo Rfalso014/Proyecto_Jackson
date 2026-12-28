@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { titulo } from '@baldera/core/colores';
+import { claveCodigo, codigosDeArticulo, crearBuscadorCodigos, familiaCodigo } from '@baldera/core/codigos';
 import { coincidenciaSegura, crearComparador, huellaNombre } from '@baldera/core/precios';
 import { MODULOS, type Modelo } from '@baldera/core/tipos';
 import { api, type ArticuloErp, type FotoWa, type FuentePrecio, type ItemPrecio, type MemoriaPrecio, type Precios as DatosPrecios } from '../api.ts';
 import { useEstado } from '../estado.ts';
 import { Cabecera } from './Resumen.tsx';
 import { Cargando, Ico } from './ui.tsx';
-import { BuscarModelo, esFoto, LeerFoto, ListaGuardada, ZonaFoto, type Unir } from './PreciosFoto.tsx';
+import { ACEPTA, BuscarModelo, esFoto, LeerFoto, ListaGuardada, ZonaFoto, type Unir } from './PreciosFoto.tsx';
 import { Diferencia, HistorialEquipo, preciosAntes, useRegistroPrecios, type Antes, type ModoAntes } from './PreciosHistorial.tsx';
 import { EstadoWhatsApp, FotosWhatsApp, TarjetaWhatsApp, useAvisosRepetidas, useBuscarWa, useFotosWa, useWhatsApp, VentanaQr } from './WhatsApp.tsx';
 import { PantallaCarga } from './Carga.tsx';
@@ -44,8 +45,9 @@ function useCerrarFuera(abierto: boolean, cerrar: () => void) {
 }
 
 /* ---------- equipos del ERP (agrupados por color) y a qué equipo corresponde cada producto de los suplidores ---------- */
+/** «precio»: contra lo que se compara. Es el de tu lista o, en Accesorios, tu costo con ITBIS; 0 = la lista no lo trae. */
 export interface Equipo { id: string; nombre: string; articulos: ArticuloErp[]; precio: number; precioMax: number; marca: string; tipo: string; red: string }
-export interface Coincidencia { item: ItemPrecio; fuente: FuentePrecio; como: 'confirmada' | 'recordada' | 'automática'; puntaje?: number }
+export interface Coincidencia { item: ItemPrecio; fuente: FuentePrecio; como: 'confirmada' | 'código' | 'recordada' | 'automática'; puntaje?: number }
 /** Lo que ya se confirmó en «Por revisar»: mismo producto (misma huella) o uno casi igual (90 %) → el mismo equipo, o «No es». */
 export function crearMemoria(memoria: MemoriaPrecio[] = [], ids?: Set<string>) {
   const exacta = new Map(memoria.map(m => [m.huella, m]));
@@ -66,19 +68,20 @@ function agruparSuplidores(d: DatosPrecios) {
   const vivos = d.items.filter(i => i.vinculo !== 'ignorado' && d.fuentes.some(f => f.id === i.fuente) && ignorado(i.nombre)?.vinculo !== 'ignorado');
   // 1) mismo nombre (sin importar orden, mayúsculas, espacios…)
   const grupos = new Map<string, ItemPrecio[]>();
-  for (const it of vivos) { const h = huellaNombre(it.nombre); grupos.set(h, [...(grupos.get(h) ?? []), it]); }
+  // (los que traen código se juntan por él: dos con distinto código no son el mismo aunque se llamen parecido)
+  for (const it of vivos) { const c = claveCodigo(it.codigo), h = c ? '#' + c : huellaNombre(it.nombre); grupos.set(h, [...(grupos.get(h) ?? []), it]); }
   const hs = [...grupos.keys()];
   // 2) casi igual (90 %): se juntan
   const padre = hs.map((_, k) => k);
   const raiz = (k: number): number => padre[k] === k ? k : (padre[k] = raiz(padre[k]));
-  const comp = crearComparador(hs.map((h, k) => ({ id: String(k), nombre: grupos.get(h)![0].nombre })));
-  hs.forEach((h, k) => { for (const x of comp(grupos.get(h)![0].nombre, 4)) { const j = +x.id; if (j !== k && x.puntaje >= 0.9) padre[raiz(j)] = raiz(k); } });
+  const comp = crearComparador(hs.map((h, k) => ({ id: String(k), nombre: grupos.get(h)![0].nombre })).filter(x => !hs[+x.id].startsWith('#')));
+  hs.forEach((h, k) => { if (h.startsWith('#')) return; for (const x of comp(grupos.get(h)![0].nombre, 4)) { const j = +x.id; if (j !== k && x.puntaje >= 0.9) padre[raiz(j)] = raiz(k); } });
   const porRaiz = new Map<number, ItemPrecio[]>();
   hs.forEach((h, k) => { const r = raiz(k); porRaiz.set(r, [...(porRaiz.get(r) ?? []), ...grupos.get(h)!]); });
   const equipos: Equipo[] = [], porEquipo = new Map<string, Coincidencia[]>(), deItem = new Map<string, string | null>();
   for (const its of porRaiz.values()) {
     const rep = [...its].sort((a, b) => a.nombre.length - b.nombre.length)[0];
-    const id = 'sup:' + huellaNombre(rep.nombre), ps = its.map(i => i.precio);
+    const id = 'sup:' + (claveCodigo(rep.codigo) ?? huellaNombre(rep.nombre)), ps = its.map(i => i.precio);
     equipos.push({ id, nombre: titulo(rep.nombre), articulos: [], precio: Math.min(...ps), precioMax: Math.max(...ps),
       marca: marcaDe(rep.nombre.split(/\s+/)[0] ?? ''), tipo: '', red: (rep.nombre.match(/\b([45]G)\b/i)?.[1] ?? '').toUpperCase() });
     porEquipo.set(id, its.map(item => ({ item, fuente: d.fuentes.find(f => f.id === item.fuente)!, como: 'automática' as const })));
@@ -92,6 +95,18 @@ function agruparSuplidores(d: DatosPrecios) {
     return deItem.get(k)!;
   };
   return { equipos, porEquipo, revisar: [] as { item: ItemPrecio; sug: { id: string; nombre: string; puntaje: number }[] }[], fuera: 0, equipoDe, sinLista: true };
+}
+
+const ITBIS = 1.18;
+/** Unir por código (los catálogos de accesorios lo traen) y, si el código no está en tu lista, qué equipos no pueden ser:
+    los que tienen otro código de la misma familia («UNKCAB00168» no es el «UNKCAB00148» por mucho que se parezca el nombre). */
+function unirPorCodigo(erp: ArticuloErp[]) {
+  const buscar = crearBuscadorCodigos(erp), familias = new Map<string, Set<string>>();
+  for (const a of erp) for (const c of codigosDeArticulo(a.codigo, a.descripcion)) {
+    const f = familiaCodigo(c); if (!f) continue;
+    const s = familias.get(a.base) ?? new Set<string>(); s.add(f); familias.set(a.base, s);
+  }
+  return { buscar, posibles: <T extends { id: string }>(sug: T[], codigo: string | null | undefined): T[] => { const f = familiaCodigo(codigo); return f ? sug.filter(s => !familias.get(s.id)?.has(f)) : sug; } };
 }
 
 /* Unir los productos de los suplidores con los equipos es lo más costoso de la página: se hace una sola vez por cada
@@ -109,12 +124,16 @@ function calcularPrecios(d: DatosPrecios | undefined): Resuelto {
   if (d && !d.erp.length) return agruparSuplidores(d);
   const porBase = new Map<string, ArticuloErp[]>();
   for (const a of d?.erp ?? []) { const l = porBase.get(a.base) ?? []; l.push(a); porBase.set(a.base, l); }
+  const mio = (a: ArticuloErp) => d?.contra === 'costo' ? Math.round((a.costo ?? 0) * ITBIS) : a.importe;
+  const preciosDe = (as: ArticuloErp[]) => { const ps = as.map(mio).filter(p => p > 0); return ps.length ? { precio: Math.min(...ps), precioMax: Math.max(...ps) } : { precio: 0, precioMax: 0 }; };
   const equipos: Equipo[] = [...porBase].map(([base, as]) => ({
-    id: base, nombre: titulo(base), articulos: as, precio: Math.min(...as.map(a => a.importe)), precioMax: Math.max(...as.map(a => a.importe)),
+    id: base, nombre: titulo(base), articulos: as, ...preciosDe(as),
     marca: marcaDe(as.find(a => a.marca)?.marca ?? ''), tipo: tipoDe(as.find(a => a.tipo)?.tipo ?? ''), red: as.find(a => a.red)?.red ?? '',
   }));
+  const porId = new Map(equipos.map(e => [e.id, e]));
   const ids = new Set(equipos.map(e => e.id));
   const recordado = crearMemoria(d?.memoria, ids);
+  const codigos = unirPorCodigo(d?.erp ?? []);
   // la red del ERP (4G/5G) también cuenta: un A17 5G del suplidor no es el A17 4G de la lista
   const comparar = crearComparador(equipos.map(e => ({ id: e.id, nombre: e.id + (/^[2345]G$/.test(e.red) ? ' ' + e.red : '') })));
   const porEquipo = new Map<string, Coincidencia[]>(), revisar: { item: ItemPrecio; sug: { id: string; nombre: string; puntaje: number }[] }[] = [];
@@ -124,11 +143,16 @@ function calcularPrecios(d: DatosPrecios | undefined): Resuelto {
     const clave = item.fuente + '|' + item.nombre; deItem.set(clave, null);
     const fuente = d!.fuentes.find(f => f.id === item.fuente); if (!fuente || item.vinculo === 'ignorado') continue;
     let id: string | null = null, como: Coincidencia['como'] = 'confirmada', p: number | undefined;
-    const mem = item.vinculo === 'pendiente' ? recordado(item.nombre) : null;
+    const porCodigo = item.codigo && item.vinculo === 'pendiente' ? codigos.buscar(item.codigo) : null;
+    const mem = item.vinculo === 'pendiente' && !porCodigo ? recordado(item.nombre) : null;
     if (mem?.vinculo === 'ignorado') continue;                       // ya se dijo «No es»
     if (item.vinculo === 'confirmado' && item.modeloId && ids.has(item.modeloId)) id = item.modeloId;
+    else if (porCodigo) { id = porCodigo; como = 'código'; }
     else if (mem?.modeloId) { id = mem.modeloId; como = 'recordada'; }   // ya se confirmó algo igual: no se vuelve a preguntar
-    else { const s = comparar(item.nombre); if (coincidenciaSegura(s)) { id = s[0].id; como = 'automática'; p = s[0].puntaje; } else if (s[0] && s[0].puntaje >= 0.3) revisar.push({ item, sug: s }); else fuera++; }
+    else { const s = codigos.posibles(comparar(item.nombre), item.codigo).filter(x => { const mio = porId.get(x.id)?.precio; return d?.contra !== 'costo' || !mio || item.precio < mio * 10; });   // un teléfono no es el accesorio que se llama igual
+      if (coincidenciaSegura(s)) { id = s[0].id; como = 'automática'; p = s[0].puntaje; }
+      // un producto de catálogo (con código) que no está en Equipos propios es un accesorio: no se pregunta por él ahí
+      else if (s[0] && s[0].puntaje >= 0.3 && !(item.codigo && d!.modulo === 'ep')) revisar.push({ item, sug: s }); else fuera++; }
     if (id) { const l = porEquipo.get(id) ?? []; l.push({ item, fuente, como, puntaje: p }); porEquipo.set(id, l); deItem.set(clave, id); }
   }
   // a qué equipo corresponde un precio del historial (aunque ese producto ya no esté en la lista del suplidor)
@@ -185,6 +209,8 @@ export function Precios() {
   const { equipos, porEquipo, revisar, fuera, equipoDe, sinLista } = useMemo(() => resolverPrecios(d), [d]);
   const fuentes = d?.fuentes ?? [];
   const claro = modulo === 'claro';
+  const contraCosto = d?.contra === 'costo', miPrecio = contraCosto ? 'costo' : 'precio';   // en Accesorios se compara con lo que te cuesta
+  const faltaCosto = modulo === 'acc' && !contraCosto && !!d?.erp.length;                    // la lista cargada es de antes de guardar el costo
   // fotos de listas: leer y revisar, ver una lista guardada o buscar un modelo
   type Sub = { tipo: 'leer'; archivo: File; fuenteId?: number | null; wa?: number } | { tipo: 'lista'; id: number } | { tipo: 'buscar' } | null;
   const [sub, setSub] = useState<Sub>(null);
@@ -202,9 +228,9 @@ export function Precios() {
   /** Una foto traída de WhatsApp entra a la misma revisión que una foto elegida a mano, con el suplidor de su número. */
   const leerDeWhatsApp = async (w: FotoWa) => {
     const r = await fetch(`/api/whatsapp/fotos/${w.id}/archivo`);
-    if (!r.ok) { await qc.invalidateQueries({ queryKey: ['whatsapp-fotos'] }); throw new Error('Esa foto ya no está (se leyó o se descartó).'); }
+    if (!r.ok) { await qc.invalidateQueries({ queryKey: ['whatsapp-fotos'] }); throw new Error('Ese archivo ya no está (se leyó o se descartó).'); }
     const b = await r.blob();
-    setSub({ tipo: 'leer', archivo: new File([b], `whatsapp-${w.id}.${(b.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg')}`, { type: b.type, lastModified: Date.parse(w.fecha) }), fuenteId: w.fuenteId, wa: w.id });
+    setSub({ tipo: 'leer', archivo: new File([b], `whatsapp-${w.id}.${w.pdf ? 'pdf' : (b.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg')}`, { type: b.type, lastModified: Date.parse(w.fecha) }), fuenteId: w.fuenteId, wa: w.id });
   };  /* «Leer todas»: las fotos nuevas de WhatsApp una tras otra. Al guardar una se abre la siguiente;
      «Saltar esta» pasa a la otra sin guardar y «Terminar» deja el resto para después. */
   const [cola, setCola] = useState<{ resto: FotoWa[]; total: number } | null>(null);
@@ -214,7 +240,7 @@ export function Precios() {
       catch { /* ya se leyó o se descartó en otra PC: la siguiente */ }
     }
     setCola(null); setSub(null); scrollTo({ top: 0 });
-    aviso(total > 1 ? `Listo: se revisaron las ${total} fotos de WhatsApp.` : 'Listo.', 'success');
+    aviso(total > 1 ? `Listo: se revisaron las ${total} listas de WhatsApp.` : 'Listo.', 'success');
   };
   const leerTodas = (fotos: FotoWa[]) => abrirDeCola(fotos, fotos.length);
   const siguienteDeCola = () => { if (cola) abrirDeCola(cola.resto, cola.total); };
@@ -224,12 +250,15 @@ export function Precios() {
     const comp = crearComparador(equipos.map(e => ({ id: e.id, nombre: e.id + (/^[2345]G$/.test(e.red) ? ' ' + e.red : '') })));
     const porId = new Map(equipos.map(e => [e.id, e]));
     const recordado = crearMemoria(d?.memoria, new Set(porId.keys()));
-    return (nombre: string) => {
+    const codigos = unirPorCodigo(d?.erp ?? []);
+    return (nombre: string, codigo?: string | null) => {
+      const c = codigos.buscar(codigo), deCodigo = c ? porId.get(c) : undefined;
+      if (deCodigo) return { equipo: deCodigo, puntaje: 1, segura: true, porCodigo: true };
       const m = recordado(nombre);
       if (m) return m.modeloId ? { equipo: porId.get(m.modeloId)!, puntaje: 1, segura: true, recordado: true } : null;
-      const r = comp(nombre); return r[0] ? { equipo: porId.get(r[0].id)!, puntaje: r[0].puntaje, segura: coincidenciaSegura(r) } : null;
+      const r = codigos.posibles(comp(nombre), codigo); return r[0] ? { equipo: porId.get(r[0].id)!, puntaje: r[0].puntaje, segura: coincidenciaSegura(r) } : null;
     };
-  }, [equipos, d?.memoria]);
+  }, [equipos, d?.memoria, d?.erp]);
   // Ctrl+V con una foto en la página de Precios: se abre para leerla
   useEffect(() => {
     if (claro || sub) return;
@@ -240,7 +269,7 @@ export function Precios() {
     };
     addEventListener('paste', pegar); return () => removeEventListener('paste', pegar);
   }, [claro, sub]);
-  const inputFoto = <input ref={fotoInput} type="file" accept="image/*" className="hidden" onChange={e => { const x = e.target.files?.[0]; if (x) setSub({ tipo: 'leer', archivo: x, fuenteId: fotoPara.current }); e.target.value = ''; }} />;
+  const inputFoto = <input ref={fotoInput} type="file" accept={ACEPTA} className="hidden" onChange={e => { const x = e.target.files?.[0]; if (x) setSub({ tipo: 'leer', archivo: x, fuenteId: fotoPara.current }); e.target.value = ''; }} />;
 
   // la lista del ERP: subir el archivo (con %), leerlo en el servidor y volver a unir los suplidores, con pantalla de carga
   const [cargaErp, setCargaErp] = useState<{ nombre: string; fase: 'subiendo' | 'leyendo' | 'uniendo'; porc: number } | null>(null);
@@ -268,7 +297,7 @@ export function Precios() {
     .map(e => {
       const m = new Map(mejoresPorFuente(porEquipo.get(e.id)).map(c => [c.fuente.id, c]));
       const precios = columnas.map(c => m.get(c.id)).filter((x): x is Coincidencia => !!x).sort((a, b) => a.item.precio - b.item.precio);
-      const ref = sinLista ? (precios.length > 1 ? precios.reduce((a, x) => a + x.item.precio, 0) / precios.length : null) : e.precio;
+      const ref = sinLista ? (precios.length > 1 ? precios.reduce((a, x) => a + x.item.precio, 0) / precios.length : null) : e.precio || null;
       const barato = precios[0] ?? null, ultimo = precios[precios.length - 1];
       // «el más caro» solo si de verdad cuesta más que el más barato (si todos cuestan igual, no hay más caro)
       const caro = precios.length > 1 && ultimo.item.precio > barato!.item.precio ? ultimo : null;
@@ -291,7 +320,7 @@ export function Precios() {
     const a = antes?.get(r.e.id);
     if (!a) return [];
     const out: number[] = [];
-    const x = !sinLista ? a.get('erp') : undefined;
+    const x = !sinLista && !contraCosto && r.e.precio ? a.get('erp') : undefined;
     if (x) out.push((r.e.precio - x.precio) / x.precio * 100);
     for (const c of columnas) { const y = a.get(String(c.id)), cur = r.m.get(c.id); if (y && cur) out.push((cur.item.precio - y.precio) / y.precio * 100); }
     return out.filter(v => Math.abs(v) >= 0.05);
@@ -313,7 +342,7 @@ export function Precios() {
   const peorSup = resumen.length > 1 && resumen.some(x => x.pierde) ? resumen.reduce((a, b) => (b.pierde > a.pierde || (b.pierde === a.pierde && (b.prom ?? 0) > (a.prom ?? 0)) ? b : a)).c.id : null;
 
   const visibles = base.filter(r => (!f.soloSup || r.n > 0)
-    && (sinLista || f.vista === 'todos' || (f.vista === 'barato' ? !!r.barato && r.barato.item.precio < r.e.precio : r.n > 0 && r.barato!.item.precio > r.e.precio)));
+    && (sinLista || f.vista === 'todos' || (f.vista === 'barato' ? !!r.barato && r.barato.item.precio < r.e.precio : r.n > 0 && r.e.precio > 0 && r.barato!.item.precio > r.e.precio)));
   const nBajaron = antes ? visibles.filter(r => cambiosDe(r).some(v => v < 0)).length : 0;
   const nSubieron = antes ? visibles.filter(r => cambiosDe(r).some(v => v > 0)).length : 0;
   const nNuevos = antes ? visibles.filter(esNuevo).length : 0;
@@ -322,7 +351,7 @@ export function Precios() {
       if (f.orden === 'cambio' && antes) return mayorCambio(b) - mayorCambio(a);
       // sin lista: primero los que tienen más diferencia entre el suplidor más barato y el más caro
       if (sinLista && f.orden !== 'nombre') { const brecha = (r: typeof a) => r.caro ? (r.caro.item.precio - r.barato!.item.precio) / r.barato!.item.precio : r.n > 1 ? 0 : -1; return brecha(b) - brecha(a); }
-      const da = a.barato ? (a.barato.item.precio - a.e.precio) / a.e.precio : 9, db = b.barato ? (b.barato.item.precio - b.e.precio) / b.e.precio : 9;
+      const da = a.barato && a.e.precio ? (a.barato.item.precio - a.e.precio) / a.e.precio : 9, db = b.barato && b.e.precio ? (b.barato.item.precio - b.e.precio) / b.e.precio : 9;
       return f.orden === 'nombre' ? a.e.nombre.localeCompare(b.e.nombre) : f.orden === 'precio' ? b.e.precio - a.e.precio : f.orden === 'contra' ? (db === 9 ? -9 : db) - (da === 9 ? -9 : da) : da - db;
     });
   const marcas = [...new Set(equipos.map(e => e.marca).filter(Boolean))].sort();
@@ -351,18 +380,18 @@ export function Precios() {
     <main className="flex-1 px-6 pt-6 pb-28">
       {sub.tipo === 'leer' && sub.wa && cola && <div className="mb-4 rounded-box border border-[#25d366]/50 bg-[#25d366]/10 px-4 py-2.5 flex items-center gap-3 flex-wrap" role="status">
         <Ico n="whatsapp" className="w-4 h-4 text-[#1fa855] dark:text-[#25d366]" />
-        <span className="text-sm"><b>Foto {cola.total - cola.resto.length} de {cola.total}</b> de WhatsApp{cola.resto.length ? ` · al guardar se abre la siguiente` : ' · es la última'}</span>
-        <progress className="progress progress-success w-32" value={cola.total - cola.resto.length} max={cola.total} aria-label="Fotos revisadas" />
+        <span className="text-sm"><b>Lista {cola.total - cola.resto.length} de {cola.total}</b> de WhatsApp{cola.resto.length ? ` · al guardar se abre la siguiente` : ' · es la última'}</span>
+        <progress className="progress progress-success w-32" value={cola.total - cola.resto.length} max={cola.total} aria-label="Listas revisadas" />
         <div className="ml-auto flex gap-2">
           {cola.resto.length > 0 && <button className="btn btn-sm btn-ghost border border-base-300" onClick={siguienteDeCola}>Saltar esta</button>}
           <button className="btn btn-sm btn-ghost" onClick={terminarCola}>Terminar</button>
         </div></div>}
-      {sub.tipo === 'leer' ? <LeerFoto key={sub.archivo.name + sub.archivo.size + sub.archivo.lastModified} archivo={sub.archivo} fuentes={fuentes} fuenteInicial={sub.fuenteId} unir={unir} onCerrar={() => { setCola(null); setSub(null); }} onGuardada={id => {
+      {sub.tipo === 'leer' ? <LeerFoto key={sub.archivo.name + sub.archivo.size + sub.archivo.lastModified} archivo={sub.archivo} fuentes={fuentes} fuenteInicial={sub.fuenteId} unir={unir} miPrecio={miPrecio} onCerrar={() => { setCola(null); setSub(null); }} onGuardada={id => {
         if (sub.wa) api.whatsappLeida(sub.wa, id).then(() => qc.invalidateQueries({ queryKey: ['whatsapp-fotos'] })).catch(e => aviso((e as Error).message, 'error'));
         if (sub.wa && cola?.resto.length) { siguienteDeCola(); return; }
         setCola(null); setSub(null); scrollTo({ top: 0 }); }} />
-        : sub.tipo === 'lista' ? <ListaGuardada key={sub.id} id={sub.id} unir={unir} onVolver={() => setSub(null)} onNueva={fid => elegirFoto(fid)} />
-        : <BuscarModelo equipos={equipos} unir={unir} onVolver={() => setSub(null)} onAbrir={id => setSub({ tipo: 'lista', id })} />}
+        : sub.tipo === 'lista' ? <ListaGuardada key={sub.id} id={sub.id} unir={unir} miPrecio={miPrecio} onVolver={() => setSub(null)} onNueva={fid => elegirFoto(fid)} />
+        : <BuscarModelo equipos={equipos} unir={unir} miPrecio={miPrecio} onVolver={() => setSub(null)} onAbrir={id => setSub({ tipo: 'lista', id })} />}
       {inputFoto}
     </main>);
   const viejas = fuentes.filter(x => x.tipo === 'foto' && x.vigencia && Date.now() - Date.parse(x.vigencia + 'T00:00') > 7 * 86400000);
@@ -375,12 +404,12 @@ export function Precios() {
     { ico: 'link', titulo: 'Enlace de Claro', texto: 'La página donde Claro muestra sus precios', onClick: () => { irA('suplidores'); setAbrirEnlace(n => n + 1); } },
     { ico: 'upload', titulo: d?.lista ? 'Actualizar tu lista del ERP' : 'Cargar tu lista del ERP', texto: 'El archivo report_xls.xlsx', onClick: cargarErp },
   ] : [
-    { ico: 'camera', titulo: 'Leer foto de una lista', texto: 'Elige la foto, o pégala aquí con Ctrl+V', onClick: () => elegirFoto() },
-    { ico: 'whatsapp', titulo: 'Buscar imágenes en WhatsApp', color: 'text-[#1fa855] dark:text-[#25d366]',
-      texto: waConectado ? `Fotos nuevas de tus suplidores (últimos ${wa.dias} días)` : 'Primero conecta WhatsApp Web (se abre el código)',
+    { ico: 'camera', titulo: 'Leer foto o PDF de una lista', texto: 'Elige el archivo, o pega la foto aquí con Ctrl+V', onClick: () => elegirFoto() },
+    { ico: 'whatsapp', titulo: 'Buscar listas en WhatsApp', color: 'text-[#1fa855] dark:text-[#25d366]',
+      texto: waConectado ? `Fotos y PDF nuevos de tus suplidores (últimos ${wa.dias} días)` : 'Primero conecta WhatsApp Web (se abre el código)',
       onClick: () => { if (waConectado) { irA('pendientes'); wa.buscar(); } else setQrAbierto(true); } },
     { ico: 'link', titulo: 'Suplidor con página web', texto: 'La app copia sus precios sola cada día', onClick: () => { irA('suplidores'); setAbrirEnlace(n => n + 1); } },
-    { ico: 'upload', titulo: d?.lista ? 'Actualizar tu lista del ERP' : 'Cargar tu lista del ERP', texto: 'El archivo report_xls.xlsx: de ahí sale tu precio', onClick: cargarErp },
+    { ico: 'upload', titulo: d?.lista ? 'Actualizar tu lista del ERP' : 'Cargar tu lista del ERP', texto: 'El archivo report_xls.xlsx: de ahí sale tu ' + (modulo === 'acc' ? 'costo' : 'precio'), onClick: cargarErp },
   ];
   const pestanas: [Pestana, string, string][] = [['comparativa', 'Comparativa', 'chart'], ['pendientes', 'Por hacer', 'inbox'], ['suplidores', claro ? 'Enlaces y lista del ERP' : 'Suplidores y listas', 'store']];
   const hoy = new Date().toISOString().slice(0, 10);
@@ -422,8 +451,11 @@ export function Precios() {
         {sinLista && equipos.length > 0 && <div className="alert alert-soft alert-info text-sm"><Ico n="alert" className="w-4 h-4" />
           <span>Tu lista de precios del ERP no está cargada: <b>se comparan los suplidores entre sí</b>. Cárgala para ver también tu precio.</span>
           <button className="btn btn-xs ml-auto editable" onClick={cargarErp}><Ico n="upload" className="w-3.5 h-3.5" />Cargar lista del ERP</button></div>}
+        {faltaCosto && <div className="alert alert-soft alert-info text-sm"><Ico n="alert" className="w-4 h-4" />
+          <span>La lista del ERP que está cargada no guardó tus costos: por ahora se compara con <b>tu precio de venta</b>. Cárgala otra vez (el mismo report_xls) y los suplidores se comparan con <b>lo que te cuesta</b>.</span>
+          <button className="btn btn-xs ml-auto editable" onClick={cargarErp}><Ico n="upload" className="w-3.5 h-3.5" />Cargar lista del ERP</button></div>}
         {porHacer > 0 && <button className="alert alert-soft alert-warning text-sm py-2 w-full text-left cursor-pointer" onClick={() => irA('pendientes')}>
-          <Ico n="inbox" className="w-4 h-4" /><span>Tienes <b>{porHacer}</b> cosa{porHacer === 1 ? '' : 's'} por hacer: {[nFotosWa && `${nFotosWa} foto${nFotosWa === 1 ? '' : 's'} de WhatsApp`, revisar.length && `${revisar.length} producto${revisar.length === 1 ? '' : 's'} por revisar`, viejas.length && `${viejas.length} lista${viejas.length === 1 ? '' : 's'} vieja${viejas.length === 1 ? '' : 's'}`].filter(Boolean).join(', ')}.</span>
+          <Ico n="inbox" className="w-4 h-4" /><span>Tienes <b>{porHacer}</b> cosa{porHacer === 1 ? '' : 's'} por hacer: {[nFotosWa && `${nFotosWa} lista${nFotosWa === 1 ? '' : 's'} de WhatsApp`, revisar.length && `${revisar.length} producto${revisar.length === 1 ? '' : 's'} por revisar`, viejas.length && `${viejas.length} lista${viejas.length === 1 ? '' : 's'} vieja${viejas.length === 1 ? '' : 's'}`].filter(Boolean).join(', ')}.</span>
           <span className="ml-auto font-semibold whitespace-nowrap">Ver →</span></button>}
 
         {!d?.lista && !equipos.length ? (
@@ -435,16 +467,16 @@ export function Precios() {
         ) : <>
           {/* ---- resumen por suplidor (clic = ver solo ese) ---- */}
           {resumen.length > 0 && <section>
-            <div className="flex items-baseline gap-2 mb-2 flex-wrap"><div className="font-bold">{sinLista ? 'Cada suplidor contra los demás' : 'Cada suplidor contra tu lista'}</div>
-              <span className="text-xs opacity-60">diferencia promedio {sinLista ? 'contra el precio promedio de los suplidores' : 'contra tu precio'} · clic en uno para ver solo ese</span></div>
+            <div className="flex items-baseline gap-2 mb-2 flex-wrap"><div className="font-bold">{sinLista ? 'Cada suplidor contra los demás' : `Cada suplidor contra tu ${contraCosto ? 'costo' : 'lista'}`}</div>
+              <span className="text-xs opacity-60">diferencia promedio {sinLista ? 'contra el precio promedio de los suplidores' : contraCosto ? 'contra tu costo con ITBIS' : 'contra tu precio'} · clic en uno para ver solo ese</span></div>
             <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(230px, 1fr))` }}>
               {resumen.map(x => (
                 <button key={x.c.id} onClick={() => setSel(s => s.length === 1 && s[0] === x.c.id ? [] : [x.c.id])} aria-pressed={sel.length === 1 && sel[0] === x.c.id}
                   className={`tarjeta p-4 text-left cursor-pointer transition-shadow duration-200 hover:shadow-[var(--sombra),0_0_0_1.5px_var(--color-base-300)] ${sel.length === 1 && sel[0] === x.c.id ? '!shadow-[var(--sombra),0_0_0_2px_var(--color-primary)]' : ''}`}>
                   <div className="flex items-center gap-2"><span className="opacity-60 shrink-0"><Ico n={x.c.tipo === 'foto' ? 'camera' : 'link'} className="w-4 h-4" /></span><b className="truncate">{x.c.nombre}</b>
                     {x.c.id === mejorSup && <span className="badge badge-success badge-sm">Mejor precio</span>}{x.c.id === peorSup && <span className="badge badge-error badge-soft badge-sm">Más caro</span>}</div>
-                  <div className={`cifra text-3xl mt-1 ${x.prom == null ? '' : x.prom < 0 ? 'text-success' : 'text-error'}`}>{x.prom == null ? '—' : pct(x.prom)}</div>
-                  <div className="text-xs opacity-70">{x.prom == null ? '' : `${x.prom < 0 ? 'más barato' : 'más caro'} que ${sinLista ? 'los demás' : 'tu lista'}, en promedio`}</div>
+                  <div className={`cifra text-3xl mt-1 ${x.prom == null || !Math.round(x.prom) ? '' : x.prom < 0 ? 'text-success' : 'text-error'}`}>{x.prom == null ? '—' : pct(x.prom)}</div>
+                  <div className="text-xs opacity-70">{x.prom == null ? '' : `${!Math.round(x.prom) ? 'casi igual' : x.prom < 0 ? 'más barato' : 'más caro'} que ${sinLista ? 'los demás' : contraCosto ? 'tu costo' : 'tu lista'}, en promedio`}</div>
                   <div className="text-xs opacity-80 mt-2"><b className="num">{x.n}</b> equipos{resumen.length > 1 ? <> · el más barato en <b className="text-success num">{x.gana}</b></> : <> · <span className="text-success">{x.baratos} más baratos</span> · <span className="text-error">{x.caros} más caros</span></>}</div>
                   {resumen.length > 1 && x.n > 0 && <div className="h-1.5 rounded-full bg-base-200 mt-2 overflow-hidden" aria-hidden><i className="block h-full rounded-full bg-success crece-x" style={{ width: `${x.gana / x.n * 100}%` }} /></div>}
                 </button>))}
@@ -463,7 +495,7 @@ export function Precios() {
                   <button key={k} className={f.vista === k ? 'on' : ''} aria-pressed={f.vista === k} onClick={() => setF(p => ({ ...p, vista: k }))}>{t}</button>)}</div>}
                 <label className="flex items-center gap-2 cursor-pointer text-sm font-semibold"><input type="checkbox" className="toggle toggle-sm toggle-primary" checked={f.soloSup} onChange={e => setF(p => ({ ...p, soloSup: e.target.checked }))} />Solo con precio de suplidor</label>
                 <select className="select select-sm w-60 ml-auto" value={f.orden} onChange={e => setF(p => ({ ...p, orden: e.target.value as typeof f.orden }))} aria-label="Orden">
-                  <option value="ahorro">Ordenar: mayor ahorro</option><option value="contra">Ordenar: suplidor más caro que yo</option><option value="precio">Ordenar: mi precio más alto</option><option value="nombre">Ordenar: nombre</option>
+                  <option value="ahorro">Ordenar: mayor ahorro</option><option value="contra">Ordenar: suplidor más caro que yo</option><option value="precio">Ordenar: mi {miPrecio} más alto</option><option value="nombre">Ordenar: nombre</option>
                   {antesModo && <option value="cambio">Ordenar: mayor cambio de precio</option>}</select>
               </div>
               {marcas.length > 1 && <div className="desliza" role="group" aria-label="Marca">
@@ -489,18 +521,18 @@ export function Precios() {
                 <button className="btn btn-ghost btn-xs" onClick={() => { setF(p => ({ ...p, q: '', marca: '', tipos: [], redes: [], vista: 'todos', cambio: 'todos' })); setSel([]); }}>Quitar todos</button></div>}
             </div>
             <div className="px-4 py-2 text-xs opacity-60 flex gap-4 flex-wrap"><span>{filas.length} de {equipos.length} equipos</span>
-              <span><span className="text-success font-bold">✓</span> el suplidor más barato · <span className="text-error font-bold">▲</span> el más caro · % = {sinLista ? 'contra el promedio de los suplidores' : 'contra tu precio'}{antes ? ' · debajo: el precio de antes y cuánto cambió' : ''}</span></div>
+              <span><span className="text-success font-bold">✓</span> el suplidor más barato · <span className="text-error font-bold">▲</span> el más caro · % = {sinLista ? 'contra el promedio de los suplidores' : contraCosto ? 'contra tu costo con ITBIS' : 'contra tu precio'}{antes ? ' · debajo: el precio de antes y cuánto cambió' : ''}</span></div>
             {!filas.length ? <div className="p-10 text-center opacity-60 text-sm">{!conDatos.length ? 'Todavía no hay precios de suplidores unidos a tu lista. Agrégalos con «Agregar precios».' : 'Ningún equipo con estos filtros.'}</div> :
             <div className="overflow-x-auto"><table className="table table-sm">
-              <thead><tr><th>{sinLista ? 'Equipo' : 'Equipo (tu lista)'}</th>{!sinLista && <th className="text-right">Mi precio</th>}
+              <thead><tr><th>{sinLista ? 'Equipo' : 'Equipo (tu lista)'}</th>{!sinLista && <th className="text-right" title={contraCosto ? 'Tu costo en la lista del ERP más el 18 % de ITBIS' : undefined}>Mi {miPrecio}{contraCosto && <div className="text-[10px] font-normal opacity-60">con ITBIS</div>}</th>}
                 {columnas.map(c => <th key={c.id} className="text-right"><span className="inline-flex items-center gap-1"><span className="opacity-60"><Ico n={c.tipo === 'foto' ? 'camera' : 'link'} className="w-3.5 h-3.5" /></span>{c.nombre}</span></th>)}
-                <th className="text-right">{sinLista ? 'Diferencia entre suplidores' : 'Ahorro vs. mi precio'}</th></tr></thead>
+                <th className="text-right">{sinLista ? 'Diferencia entre suplidores' : `Ahorro vs. mi ${miPrecio}`}</th></tr></thead>
               <tbody>{filas.slice(0, 150).map(({ e, m, barato, caro, ref, n }) => {
-                const dif = barato ? barato.item.precio - e.precio : null, ab = abierto === e.id;
+                const dif = barato && e.precio ? barato.item.precio - e.precio : null, ab = abierto === e.id;
                 return [
                   <tr key={e.id} className={`cursor-pointer hover:bg-base-200/60 ${ab ? 'bg-primary/10' : ''}`} onClick={() => setAbierto(ab ? null : e.id)}>
                     <td className="min-w-52"><div className="font-semibold">{e.nombre}</div><div className="text-[10px] opacity-60">{[e.marca, e.tipo, e.red].filter(Boolean).join(' · ')}{e.articulos.length > 1 ? ` · ${e.articulos.length} colores` : ''}</div></td>
-                    {!sinLista && <td className="text-right num font-semibold">{rd(e.precio)}{e.precioMax !== e.precio && <div className="text-[10px] opacity-60 font-normal">hasta {rd(e.precioMax)}</div>}{celdaAntes(e.precio, antes?.get(e.id)?.get('erp'))}</td>}
+                    {!sinLista && <td className="text-right num font-semibold">{e.precio ? rd(e.precio) : <span className="opacity-40 font-normal" title={`Tu lista del ERP no trae el ${miPrecio} de este artículo`}>sin {miPrecio}</span>}{e.precioMax !== e.precio && <div className="text-[10px] opacity-60 font-normal">hasta {rd(e.precioMax)}</div>}{!contraCosto && e.precio > 0 && celdaAntes(e.precio, antes?.get(e.id)?.get('erp'))}</td>}
                     {columnas.map(c => { const x = m.get(c.id); const esB = !!x && !!caro && x.item.precio === barato!.item.precio, esC = !!x && !!caro && x.item.precio === caro.item.precio; return (
                       <td key={c.id} className={`text-right num ${esB ? 'celda-min' : esC ? 'celda-max' : ''}`}>
                         {x ? <>{esB ? '✓ ' : esC ? '▲ ' : ''}{rd(x.item.precio)}<div>{ref ? vsLista(x.item.precio, ref) : null}</div>
@@ -509,7 +541,7 @@ export function Precios() {
                     {sinLista ? <td className="text-right num font-semibold">{barato && caro && caro.item.precio > barato.item.precio ? <>{rd(caro.item.precio - barato.item.precio)}<div className="text-[10px] font-normal opacity-70">te ahorras con {barato.fuente.nombre}</div></> : <span className="opacity-40">{n > 1 ? 'mismo precio' : barato ? 'solo 1 suplidor' : '—'}</span>}</td> :
                     <td className={`text-right num font-semibold ${dif == null ? '' : dif < 0 ? 'text-success' : dif > 0 ? 'text-error' : ''}`}>{dif == null ? '—' : dif < 0 ? <>{rd(-dif)}<div className="text-[10px] font-normal">con {barato!.fuente.nombre}</div></> : dif > 0 ? <>{rd(dif)}<div className="text-[10px] font-normal">todos más caros</div></> : 'igual'}</td>}
                   </tr>,
-                  ab && <tr key={e.id + '-det'} className="bg-base-200/40"><td colSpan={(sinLista ? 2 : 3) + columnas.length}><Detalle e={e} cs={porEquipo.get(e.id) ?? []} equipos={equipos} equipoDe={equipoDe} sinLista={sinLista} /></td></tr>,
+                  ab && <tr key={e.id + '-det'} className="bg-base-200/40"><td colSpan={(sinLista ? 2 : 3) + columnas.length}><Detalle e={e} cs={porEquipo.get(e.id) ?? []} equipos={equipos} equipoDe={equipoDe} sinLista={sinLista} contraCosto={contraCosto} /></td></tr>,
                 ];
               })}</tbody>
             </table></div>}
@@ -520,9 +552,9 @@ export function Precios() {
 
       {/* ================= Por hacer ================= */}
       {tab === 'pendientes' && <div role="tabpanel" className="space-y-4">
-        {!claro && <Tarea num={nFotosWa} tono="wa" titulo="Fotos de WhatsApp" texto="Las listas que te mandan tus suplidores por WhatsApp. Léelas para meter sus precios en la comparativa.">
+        {!claro && <Tarea num={nFotosWa} tono="wa" titulo="Listas de WhatsApp" texto="Las fotos y los PDF que te mandan tus suplidores por WhatsApp. Léelas para meter sus precios en la comparativa.">
           <FotosWhatsApp wa={wa} onLeer={leerDeWhatsApp} onLeerTodas={leerTodas} onLista={id => setSub({ tipo: 'lista', id })} onConectar={() => setQrAbierto(true)} /></Tarea>}
-        {revisar.length > 0 && <PorRevisar lista={revisar} equipos={equipos} fuentes={fuentes} />}
+        {revisar.length > 0 && <PorRevisar lista={revisar} equipos={equipos} fuentes={fuentes} miPrecio={miPrecio} />}
         {viejas.length > 0 && <Tarea num={viejas.length} tono="info" titulo={`Lista${viejas.length === 1 ? '' : 's'} vieja${viejas.length === 1 ? '' : 's'}`} texto="Estas listas tienen más de una semana. Pídele la nueva al suplidor o sigue comparando con esa.">
           <ul className="space-y-2">{viejas.map(x => <li key={x.id} className="flex items-center gap-3 flex-wrap text-sm">
             <Ico n="clock" className="w-4 h-4 opacity-60" /><span><b>{x.nombre}</b>: su lista es del {new Date(x.vigencia + 'T00:00').toLocaleDateString('es-DO', { day: 'numeric', month: 'short' })} (hace {Math.round((Date.now() - Date.parse(x.vigencia + 'T00:00')) / 86400000)} días)</span>
@@ -530,7 +562,7 @@ export function Precios() {
         {!porHacer && <div className="rounded-box border border-dashed border-base-300 p-8 text-center">
           <span className="w-10 h-10 rounded-full bg-success/15 text-success grid place-items-center mx-auto mb-2"><Ico n="check" className="w-5 h-5" /></span>
           <div className="font-bold">Todo al día</div>
-          <p className="text-sm opacity-60">No hay fotos ni productos esperando por ti. Lo nuevo aparece aquí, con un número en la pestaña.</p></div>}
+          <p className="text-sm opacity-60">No hay listas ni productos esperando por ti. Lo nuevo aparece aquí, con un número en la pestaña.</p></div>}
       </div>}
 
       {/* ================= Suplidores y listas ================= */}
@@ -538,7 +570,7 @@ export function Precios() {
         <div className="grid md:grid-cols-2 gap-4">
           <div className="rounded-box bg-base-100 border border-base-300 p-4 flex flex-col gap-2">
             <div className="flex items-center gap-2"><Ico n="list" className="w-4 h-4 opacity-70" /><b>Tu lista de precios (ERP)</b></div>
-            <p className="text-sm opacity-70">{d?.lista ? <>{d.lista.nombre} · cargada {hace(d.lista.creado)} · {nArticulos} artículos de {MODULOS[modulo]}</> : 'Todavía no se ha cargado. Es el archivo report_xls.xlsx: de ahí sale tu precio de cada equipo.'}</p>
+            <p className="text-sm opacity-70">{d?.lista ? <>{d.lista.nombre} · cargada {hace(d.lista.creado)} · {nArticulos} artículos de {MODULOS[modulo]}</> : 'Todavía no se ha cargado. Es el archivo report_xls.xlsx: de ahí sale tu precio (y tu costo, en Accesorios) de cada artículo.'}</p>
             <div className="mt-auto"><button className="btn btn-sm btn-ghost border border-base-300 editable" disabled={subiendo} onClick={cargarErp}><Ico n="upload" className="w-4 h-4" />{d?.lista ? 'Actualizar lista' : 'Cargar lista'}</button></div>
           </div>
           {!claro && <TarjetaWhatsApp fuentes={fuentes} onConectar={() => setQrAbierto(true)} />}
@@ -591,23 +623,23 @@ function MenuAgregar({ opciones }: { opciones: OpcionAgregar[] }) {
 }
 
 /* Detalle de un equipo: sus artículos en el ERP y lo que se leyó en cada suplidor */
-function Detalle({ e, cs, equipos, equipoDe, sinLista }: { e: Equipo; cs: Coincidencia[]; equipos: Equipo[]; equipoDe: Parameters<typeof HistorialEquipo>[0]['equipoDe']; sinLista: boolean }) {
+function Detalle({ e, cs, equipos, equipoDe, sinLista, contraCosto }: { e: Equipo; cs: Coincidencia[]; equipos: Equipo[]; equipoDe: Parameters<typeof HistorialEquipo>[0]['equipoDe']; sinLista: boolean; contraCosto: boolean }) {
   const { modulo } = useEstado();
   return (<>
     <div className="grid md:grid-cols-2 gap-4 py-2">
       <div><div className="text-xs font-bold mb-1">En la lista del ERP</div>
         {sinLista ? <div className="text-sm opacity-60">Tu lista del ERP no está cargada: aquí se comparan solo los suplidores.</div> :
-        <table className="table table-xs"><thead><tr><th>Código</th><th>Nombre (articulo_descrip)</th><th className="text-right">Precio (importe)</th></tr></thead>
-          <tbody>{e.articulos.map(a => <tr key={a.codigo}><td className="num">{a.codigo}</td><td>{a.descripcion}</td><td className="text-right num">{rd(a.importe)}</td></tr>)}</tbody></table>}</div>
+        <table className="table table-xs"><thead><tr><th>Código</th><th>Nombre (articulo_descrip)</th>{contraCosto && <th className="text-right">Costo + ITBIS</th>}<th className="text-right">{contraCosto ? 'Precio de venta' : 'Precio (importe)'}</th></tr></thead>
+          <tbody>{e.articulos.map(a => <tr key={a.codigo}><td className="num">{a.codigo}</td><td>{a.descripcion}</td>{contraCosto && <td className="text-right num font-semibold">{a.costo ? rd(a.costo * ITBIS) : '—'}</td>}<td className="text-right num">{a.importe ? rd(a.importe) : '—'}</td></tr>)}</tbody></table>}</div>
       <div><div className="text-xs font-bold mb-1">Leído en los suplidores</div>
         {!cs.length ? <div className="text-sm opacity-60">Ningún suplidor lo tiene.</div> :
         <table className="table table-xs"><tbody>{cs.slice().sort((a, b) => a.item.precio - b.item.precio).map(c => (
           <tr key={c.item.id}><td className="font-semibold">{c.fuente.nombre}</td><td className="opacity-80">“{c.item.nombre}”</td><td className="text-right num font-semibold">{rd(c.item.precio)}</td>
-            <td className="text-[10px] opacity-70 whitespace-nowrap">{c.como === 'automática' ? `por nombre · ${Math.round((c.puntaje ?? 0) * 100)}%` : c.como === 'recordada' ? 'recordado (ya lo confirmaste)' : 'confirmado'}</td>
+            <td className="text-[10px] opacity-70 whitespace-nowrap">{c.como === 'automática' ? `por nombre · ${Math.round((c.puntaje ?? 0) * 100)}%` : c.como === 'código' ? `por código · ${c.item.codigo}` : c.como === 'recordada' ? 'recordado (ya lo confirmaste)' : 'confirmado'}</td>
             <td className="text-right">{!sinLista && <CambiarEquipo item={c.item} equipos={equipos} actual={e.id} />}</td></tr>))}</tbody></table>}
         {!sinLista && <div className="text-[10px] opacity-60 mt-1">Si un producto no es este equipo, cámbialo o ignóralo.</div>}</div>
     </div>
-    <HistorialEquipo modulo={modulo} equipoId={e.id} equipoDe={equipoDe} nombre={e.nombre} />
+    <HistorialEquipo modulo={modulo} equipoId={e.id} equipoDe={equipoDe} nombre={e.nombre} tuLista={contraCosto ? 'Tu precio de venta (ERP)' : undefined} />
   </>);
 }
 
@@ -634,7 +666,7 @@ function CambiarEquipo({ item, equipos, actual, sug = [] }: { item: ItemPrecio; 
 }
 
 /* Productos leídos sin un equipo seguro en la lista del ERP */
-function PorRevisar({ lista, equipos, fuentes }: { lista: { item: ItemPrecio; sug: { id: string; nombre: string; puntaje: number }[] }[]; equipos: Equipo[]; fuentes: FuentePrecio[] }) {
+function PorRevisar({ lista, equipos, fuentes, miPrecio }: { miPrecio: string; lista: { item: ItemPrecio; sug: { id: string; nombre: string; puntaje: number }[] }[]; equipos: Equipo[]; fuentes: FuentePrecio[] }) {
   const { modulo, aviso } = useEstado();
   const qc = useQueryClient();
   const [abierto, setAbierto] = useState(true);
@@ -645,7 +677,7 @@ function PorRevisar({ lista, equipos, fuentes }: { lista: { item: ItemPrecio; su
   const [ocupado, setOcupado] = useState<string | null>(null);
   const porId = useMemo(() => new Map(equipos.map(e => [e.id, e])), [equipos]);
   const eq = (item: ItemPrecio, sug: { id: string }[]) => elegido[item.id] ?? sug[0]?.id ?? '';
-  const sospechoso = (item: ItemPrecio, id: string) => { const e = porId.get(id); return !!e && Math.abs(item.precio - e.precio) / e.precio > 0.4; };
+  const sospechoso = (item: ItemPrecio, id: string) => { const e = porId.get(id); return !!e && !!e.precio && Math.abs(item.precio - e.precio) / e.precio > 0.4; };
   const incluido = (item: ItemPrecio, sug: { id: string }[]) => { const id = eq(item, sug); return !!id && (marca[item.id] ?? !sospechoso(item, id)); };
   const marcados = lista.filter(({ item, sug }) => incluido(item, sug));
   const hacer = async (clave: string, fn: () => Promise<unknown>, ok?: string) => {
@@ -669,10 +701,10 @@ function PorRevisar({ lista, equipos, fuentes }: { lista: { item: ItemPrecio; su
         <thead className="sticky top-0 bg-base-100 z-[1]"><tr>
           <th className="w-8"><input type="checkbox" className="checkbox checkbox-xs editable" aria-label="Marcar todos" checked={marcados.length === lista.length && lista.length > 0}
             onChange={e => setMarca(Object.fromEntries(lista.map(x => [x.item.id, e.target.checked])))} /></th>
-          <th>Leído en el suplidor</th><th className="text-right">Su precio</th><th>Sugerencia: ¿es este equipo de tu lista?</th><th className="text-right">Tu precio</th><th className="text-right">Dif.</th><th /></tr></thead>
+          <th>Leído en el suplidor</th><th className="text-right">Su precio</th><th>Sugerencia: ¿es este equipo de tu lista?</th><th className="text-right">Tu {miPrecio}</th><th className="text-right">Dif.</th><th /></tr></thead>
         <tbody>{lista.map(({ item, sug }) => {
           const id = eq(item, sug), e = porId.get(id), s = sug.find(x => x.id === id), on = incluido(item, sug);
-          const dif = e ? (item.precio - e.precio) / e.precio * 100 : null;
+          const dif = e?.precio ? (item.precio - e.precio) / e.precio * 100 : null;
           return (
             <tr key={item.id} className={on ? '' : 'opacity-55'}>
               <td><input type="checkbox" className="checkbox checkbox-xs editable" checked={on} disabled={!id} aria-label={`Incluir ${item.nombre}`}
@@ -686,7 +718,7 @@ function PorRevisar({ lista, equipos, fuentes }: { lista: { item: ItemPrecio; su
                   {sug.length > 0 && <optgroup label="Parecidos">{sug.map(m => <option key={'s' + m.id} value={m.id}>{titulo(m.nombre)} ({Math.round(m.puntaje * 100)}%)</option>)}</optgroup>}
                   <optgroup label="Todos">{equipos.map(m => <option key={m.id} value={m.id}>{m.nombre}</option>)}</optgroup>
                 </select></div></td>
-              <td className="text-right num text-xs">{e ? rd(e.precio) : '—'}</td>
+              <td className="text-right num text-xs">{e?.precio ? rd(e.precio) : '—'}</td>
               <td className={`text-right num text-xs ${dif == null ? 'opacity-40' : dif < 0 ? 'text-success' : 'text-error'}`}
                 title={dif != null && Math.abs(dif) > 40 ? 'Diferencia muy grande: puede que no sea el mismo equipo' : ''}>{dif == null ? '—' : `${dif > 0 ? '+' : ''}${Math.round(dif)}%`}{dif != null && Math.abs(dif) > 40 ? ' ⚠' : ''}</td>
               <td className="text-right whitespace-nowrap editable">
@@ -775,7 +807,7 @@ function ListaSuplidores({ fuentes, unidos, onFoto, onLista, abrirEnlace }: { fu
     <section className="rounded-box bg-base-100 border border-base-300">
       <div className="p-4 flex items-center gap-2 flex-wrap border-b border-base-300">
         <Ico n="store" className="w-4 h-4 opacity-70" /><b>{claro ? 'Enlaces de Claro' : 'Suplidores'}</b><span className="badge badge-ghost badge-sm num">{fuentes.length}</span>
-        <span className="text-xs opacity-60">{claro ? 'en Claro solo se compra a Claro' : 'por foto de su lista o por su página web'}</span>
+        <span className="text-xs opacity-60">{claro ? 'en Claro solo se compra a Claro' : 'por foto o PDF de su lista, o por su página web'}</span>
         <div className="ml-auto flex gap-2">
           {hayWeb && <button className="btn btn-sm btn-ghost border border-base-300 editable" disabled={!!ocupado} onClick={revisar}
             title="Vuelve a leer las páginas de los suplidores y trae los precios nuevos. No se borra nada. Las listas por foto se actualizan subiendo la foto nueva.">
@@ -783,7 +815,7 @@ function ListaSuplidores({ fuentes, unidos, onFoto, onLista, abrirEnlace }: { fu
           <div className="relative" ref={refAgregar}>
             <button className="btn btn-sm btn-primary editable" aria-expanded={!!agregando} onClick={() => setAgregando(a => a ? false : claro ? 'enlace' : 'elegir')}><Ico n="plus" className="w-4 h-4" />Agregar {claro ? 'enlace' : 'suplidor'}</button>
             {agregando === 'elegir' && <ul className="absolute right-0 top-full mt-1 z-30 menu bg-base-100 rounded-box border border-base-300 shadow-xl w-72 p-2 editable" role="menu">
-              <li role="none"><button role="menuitem" onClick={() => { setAgregando(false); onFoto(null); }}><Ico n="camera" className="w-5 h-5" /><span><b>Con una foto de su lista</b><br /><span className="text-xs opacity-60">La que manda por WhatsApp o correo</span></span></button></li>
+              <li role="none"><button role="menuitem" onClick={() => { setAgregando(false); onFoto(null); }}><Ico n="camera" className="w-5 h-5" /><span><b>Con una foto o PDF de su lista</b><br /><span className="text-xs opacity-60">La que manda por WhatsApp o correo</span></span></button></li>
               <li role="none"><button role="menuitem" onClick={() => setAgregando('enlace')}><Ico n="link" className="w-5 h-5" /><span><b>Con el enlace de su página</b><br /><span className="text-xs opacity-60">La app la lee sola cada día</span></span></button></li>
             </ul>}
           </div>
@@ -803,10 +835,10 @@ function ListaSuplidores({ fuentes, unidos, onFoto, onLista, abrirEnlace }: { fu
           <tr key={x.id} className={x.activo ? '' : 'opacity-55'}>
             <td><div className="flex items-center gap-2">
               <span className={`w-2 h-2 rounded-full shrink-0 ${x.estado === 'ok' ? 'bg-success' : x.estado ? 'bg-warning' : 'bg-base-content/30'}`} title={x.estado ? ESTADO[x.estado]?.[0] ?? x.estado : 'Sin leer'} />
-              <span className="xl:hidden opacity-60" title={x.tipo === 'foto' ? 'Foto de su lista' : 'Página web'}><Ico n={x.tipo === 'foto' ? 'camera' : 'link'} className="w-3.5 h-3.5" /></span>
+              <span className="xl:hidden opacity-60" title={x.tipo === 'foto' ? 'Foto o PDF de su lista' : 'Página web'}><Ico n={x.tipo === 'foto' ? 'camera' : 'link'} className="w-3.5 h-3.5" /></span>
               <b>{x.nombre}</b>{!x.activo && <span className="badge badge-ghost badge-sm">en pausa</span>}</div>
               {x.detalle && x.estado !== 'ok' && <div className="text-[11px] opacity-60 truncate max-w-96" title={x.detalle}>{x.detalle}</div>}</td>
-            <td className="text-sm whitespace-nowrap hidden xl:table-cell"><span className="inline-flex items-center gap-1.5"><Ico n={x.tipo === 'foto' ? 'camera' : 'link'} className="w-3.5 h-3.5 opacity-60" />{x.tipo === 'foto' ? 'Foto de su lista' : 'Página web'}</span></td>
+            <td className="text-sm whitespace-nowrap hidden xl:table-cell"><span className="inline-flex items-center gap-1.5"><Ico n={x.tipo === 'foto' ? 'camera' : 'link'} className="w-3.5 h-3.5 opacity-60" />{x.tipo === 'foto' ? 'Foto o PDF de su lista' : 'Página web'}</span></td>
             <td className="text-sm whitespace-nowrap">{x.tipo === 'foto' ? (x.vigencia ? `del ${fechaCorta(x.vigencia)}` : x.listaId ? 'sin fecha' : <span className="opacity-60">todavía sin lista</span>) : `leída ${hace(x.leida)}`}</td>
             <td className="text-right num">{unidos(x.id)}</td>
             <td className="text-right whitespace-nowrap editable">

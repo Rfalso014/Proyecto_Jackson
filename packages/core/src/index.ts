@@ -6,6 +6,7 @@ export * from './calculo.ts';
 export * from './pedido.ts';
 export * from './precios.ts';
 export * from './lista-erp.ts';
+export * from './codigos.ts';
 export * from './lista-foto.ts';
 export * from './lista-foto-excel.ts';
 export * from './hojas.ts';

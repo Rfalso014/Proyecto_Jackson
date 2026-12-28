@@ -178,7 +178,9 @@ function SeccionRepartir({ g }: { g: Modelo }) {
   const nVenc = (t: Tienda) => { const x = vzDe(t); return x ? x.vencidos + x.porVencer : 0; };
   const conVenc = !!vz;
   // orden fijo (no por "Enviar") para que la fila no salte mientras escribes
-  const filas = todas.filter(x => pasa(x.estado, r[x.i] || 0, nVenc(x.t))).sort((a, b) => ORDEN[a.estado] - ORDEN[b.estado] || b.v - a.v);
+  // en Accesorios el almacén va siempre de primero, tenga o no existencia
+  const alto = (t: Tienda) => modulo === 'acc' && t.zona === 'Almacén' ? 0 : 1;
+  const filas = todas.filter(x => pasa(x.estado, r[x.i] || 0, nVenc(x.t))).sort((a, b) => alto(a.t) - alto(b.t) || ORDEN[a.estado] - ORDEN[b.estado] || b.v - a.v);
   const sum = (k: 'v' | 'e') => filas.reduce((a, x) => a + x[k], 0), tv = sum('v'), te = sum('e'), tq = filas.reduce((a, x) => a + (r[x.i] || 0), 0);
   // todos los colores, en las mismas tiendas
   const cTodos = useMemo(() => calcModelo(ctx, g), [ctx, g]);

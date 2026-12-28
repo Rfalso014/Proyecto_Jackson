@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ESTADO_HEX, ESTADO_TXT, fmt, type Calculo } from '@baldera/core/calculo';
 import { titulo } from '@baldera/core/colores';
-import { ALMACENES_CLARO, ITBIS, SUPLIDORES, origenPorDefecto, origenTexto } from '@baldera/core/pedido-ui';
+import { ALMACENES_CLARO, ITBIS, origenPorDefecto, origenTexto, suplidoresDe } from '@baldera/core/pedido-ui';
 import type { Modelo } from '@baldera/core/tipos';
 import { api } from '../api.ts';
 import { conDisponible, conOrigen, conTotal, faltaClaro, origenModelo, totalModelo, useEstado } from '../estado.ts';
@@ -11,6 +11,7 @@ import { Ayuda, BadgeEstatus, BadgePrio, Ico } from './ui.tsx';
 import { PopFiltro, describirFiltro, filtroActivo, pasaFiltro, type FiltroCol, type Valor } from './FiltroColumna.tsx';
 import { CLAVE_ALERTAS, fechaCorta, useVencimientosLuis } from './PorVencerLuis.tsx';
 import { CoberturaBarra } from './Cobertura.tsx';
+import { AvisoPedidoAnterior } from './PedidoAnterior.tsx';
 
 const RAPIDOS: Record<string, (c: Calculo, g: Modelo, t: number, r: boolean) => boolean> = {
   Todos: () => true,
@@ -33,7 +34,8 @@ const ORDEN_EST = { Quiebre: 0, Reponer: 1, Saludable: 2, Sobrestock: 3, 'Sin mo
 export function SelectorOrigen({ g, tam = 'select-sm', ancho = 'w-32' }: { g: Modelo; tam?: string; ancho?: string }) {
   const { modulo, lineas, setLineas } = useEstado();
   const val = origenModelo(g, lineas, origenPorDefecto(modulo));
-  const ops = modulo === 'claro' ? Object.entries(ALMACENES_CLARO) : SUPLIDORES.map(s => [s, s] as const);
+  const ops: (readonly [string, string])[] = modulo === 'claro' ? Object.entries(ALMACENES_CLARO) : suplidoresDe(modulo).map(s => [s, s] as const);
+  if (!ops.some(([k]) => k === val)) ops.push([val, origenTexto(modulo, val)]);   // un pedido empezado con otro suplidor lo sigue mostrando
   return (
     <select className={`select ${tam} ${ancho} editable`} value={val} onClick={e => e.stopPropagation()} onChange={e => setLineas(L => conOrigen(g, e.target.value, L))}
       aria-label={modulo === 'claro' ? 'Almacén Claro' : 'Suplidor'}>
@@ -169,6 +171,8 @@ export function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBu
           <div className="text-xs opacity-90 mt-0.5">{(() => { const n = new Set(Object.keys(lineas).map(cod => modelos.find(m => m.g.variantes.some(v => v.codigo === cod))?.g.id)).size; return `${n} ${n === 1 ? 'modelo' : 'modelos'}`; })()}</div>
         </div>
       </section>
+
+      <AvisoPedidoAnterior />
 
       {modulo === 'claro' && venc.conectado && venc.vencidos + venc.porVencer > 0 && (() => {
         const vs = conVencer.map(({ g }) => vencerDe(g)!), venc0 = vs.reduce((a, x) => a + x.vencidos, 0), por0 = vs.reduce((a, x) => a + x.porVencer, 0);

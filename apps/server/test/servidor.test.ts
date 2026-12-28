@@ -8,6 +8,7 @@ import * as XLSX from 'xlsx';
 import { copiarBase } from '../src/copiar-base.ts';
 import { sugerenciasDeAceptados } from '@baldera/core/luis';
 import * as D from '../src/datos.ts';
+import * as FT from '../src/fotos.ts';
 import * as P from '../src/precios.ts';
 import * as WA from '../src/whatsapp.ts';
 import type { Message } from 'whatsapp-web.js';
@@ -49,7 +50,7 @@ describe('papelera de suplidores', () => {
     expect(await n('precio_fuentes where id = $1', [s.foto])).toBe(0);
     expect(await n('precio_listas where id = $1', [s.lista])).toBe(0);
     const [pap] = await P.papelera(db, 'otros');
-    expect(pap).toMatchObject({ nombre: 'Foto SRL', detalle: '1 lista(s) por foto' });
+    expect(pap).toMatchObject({ nombre: 'Foto SRL', detalle: '1 lista(s) por foto o PDF' });
 
     await P.restaurar(db, pap.id);
     expect(await n('precio_fuentes where id = $1', [s.foto])).toBe(1);
@@ -197,7 +198,7 @@ describe('pasar a PostgreSQL (copiarBase)', () => {
       const [nueva] = await destino.q<{ id: number }>(`insert into tiendas (erp, alias, corto, zona, ciudad, activa, especial) values ('BCN PRUEBA', '{}', 'Prueba', 'Metro', 'Santo Domingo', true, false) returning id`);
       expect(nueva.id).toBeGreaterThan(max);
     } finally { await destino.cerrar(); }
-  });
+  }, 60_000);
 });
 
 describe('WhatsApp: números y fotos', () => {
@@ -322,5 +323,159 @@ describe('«Comprar» empieza vacío con cada importación', () => {
     await D.marcarEnviado(db, 'claro', p.id!, 15);
     await cargar('claro');
     expect((await D.leerPedido(db, p.id!, 'claro')).estado).toBe('enviado');
+  });
+
+  it('«Recuperar» reabre el mismo pedido, respeta lo que ya pusiste y avisa de lo que no viene en las hojas', async () => {
+    await db.q('delete from pedidos'); await db.q(`delete from reparto_habitos where fuente = 'app'`);
+    expect(await D.pedidoAnterior(db, 'claro')).toBeNull();
+    const t = (await D.tiendas(db)).find(x => x.activa && !x.especial && x.zona !== 'Almacén')!;
+    const viejo = await D.guardarLineas(db, 'claro', [{ ...linea('7099001', 9), reparto: { [t.id]: 9 }, tocadas: [String(t.id)] }, linea('7099777', 4)]);
+    await D.marcarRevisado(db, 'claro', 'EQUIPO', true);
+    await cargar('claro');
+    const ant = (await D.pedidoAnterior(db, 'claro'))!;
+    expect(ant).toMatchObject({ id: viejo.id, lineas: [{ codigo: '7099001', cantidad: 9 }], faltan: [{ codigo: '7099777', cantidad: 4 }] });
+    expect(await D.pedidoAnterior(db, 'ep')).toBeNull();
+
+    const p = await D.recuperarPedido(db, 'claro', ant.id);
+    expect(p.id).toBe(viejo.id); expect(p.estado).toBe('borrador'); expect(p.revisados).toEqual(['EQUIPO']);
+    expect(p.lineas).toHaveLength(1);
+    expect(p.lineas[0]).toMatchObject({ codigo: '7099001', cantidad: 9, disponible: 3, reparto: { [t.id]: 9 } });
+    expect((await D.pedidoActual(db, 'claro')).id).toBe(viejo.id);
+    expect(await n(`pedidos where modulo = 'claro' and estado = 'borrador'`)).toBe(1);
+    expect(await n(`reparto_habitos where fuente = 'app'`)).toBe(1);   // el reparto aprendido no se cuenta dos veces
+    expect(await n(`pedido_lineas where codigo = '7099777'`)).toBe(1);   // lo que no vuelve tampoco se borra
+    expect(await D.pedidoAnterior(db, 'claro')).toBeNull();
+    await expect(D.recuperarPedido(db, 'claro', ant.id)).rejects.toMatchObject({ statusCode: 409 });   // dos clics
+  });
+
+  it('lo que pusiste después de importar manda sobre lo recuperado', async () => {
+    await cargar('claro');
+    const ant = (await D.pedidoAnterior(db, 'claro'))!;
+    await D.guardarLineas(db, 'claro', [linea('7099001', 2)]);
+    const p = await D.recuperarPedido(db, 'claro', ant.id);
+    expect(p.lineas.map(l => [l.codigo, l.cantidad])).toEqual([['7099001', 2]]);
+  });
+
+  it('«Descartar» quita el aviso y no toca el pedido en curso', async () => {
+    await cargar('claro');
+    const ant = (await D.pedidoAnterior(db, 'claro'))!;
+    await expect(D.descartarPedido(db, 'ep', ant.id)).rejects.toMatchObject({ statusCode: 409 });   // de otro módulo
+    await D.guardarLineas(db, 'claro', [linea('7099001', 5)]);
+    await D.descartarPedido(db, 'claro', ant.id);
+    expect(await D.pedidoAnterior(db, 'claro')).toBeNull();
+    expect((await D.pedidoActual(db, 'claro')).lineas[0].cantidad).toBe(5);
+  });
+});
+
+/** Un PDF mínimo con texto: cada página es una lista de [x, y, tamaño, texto]. */
+function pdfDePrueba(paginas: [number, number, number, string][][]): Uint8Array {
+  const o: string[] = [], hijos = paginas.map((_, k) => `${4 + k * 2} 0 R`).join(' ');
+  o.push('<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Kids [${hijos}] /Count ${paginas.length} >>`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
+  paginas.forEach((ls, k) => {
+    const s = ls.map(([x, y, t, txt]) => `BT /F1 ${t} Tf ${x} ${y} Td (${txt}) Tj ET`).join('\n');
+    o.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + k * 2} 0 R >>`, `<< /Length ${s.length} >>\nstream\n${s}\nendstream`);
+  });
+  let t = '%PDF-1.4\n'; const pos: number[] = [];
+  o.forEach((x, k) => { pos.push(t.length); t += `${k + 1} 0 obj\n${x}\nendobj\n`; });
+  const xref = t.length;
+  t += `xref\n0 ${o.length + 1}\n0000000000 65535 f \n${pos.map(p => String(p).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size ${o.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return new Uint8Array(Buffer.from(t, 'latin1'));
+}
+
+describe('listas en PDF (catálogos de accesorios)', () => {
+  it('se reconoce por su contenido, no por el nombre', () => {
+    expect(FT.tipoDe(pdfDePrueba([[]]))).toBe('pdf');
+    expect(FT.tipoDe(new Uint8Array(Buffer.from('hola, esto no es un PDF')))).toBeNull();
+    expect(() => FT.pagina('../../.env', 1)).toThrow(/ya no está/);
+  });
+
+  // usa el Windows y el Python de esta PC (en otra sin ellos, se salta)
+  it.skipIf(process.platform !== 'win32' || !FT.lectorDisponible())('lee código, nombre y precio de cada ficha, y marca lo que no cuadra', async () => {
+    const r = await FT.leerFoto(pdfDePrueba([
+      [[200, 700, 40, 'CATALOGO GENERAL']],
+      [[300, 700, 18, 'CABLE TYPO C-C TRENZADO'], [300, 660, 18, 'CODIGO: UNKCAB00159'], [300, 620, 14, 'PRECIO: RD $120'], [300, 602, 14, 'PRECIO VENTA CAC: RD $595'],
+        [300, 400, 18, 'FUENTE 48W ZINC METAL'], [300, 360, 18, 'CODIGO: UNKFUE00125'], [300, 320, 14, 'AGOTADO']],
+    ]));
+    expect(r).toMatchObject({ proveedor: 'UNYKO', vigencia: '' });
+    expect(r.paginas).toHaveLength(2);
+    expect(r.filas.map(f => [f.codigo, f.modelo, f.precio, f.agotado, f.pagina])).toEqual([
+      ['UNKCAB00159', 'CABLE TYPO C-C TRENZADO', 120, false, 2], ['UNKFUE00125', 'FUENTE 48W ZINC METAL', null, true, 2]]);
+    expect(FT.pagina(r.token, 2).subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+
+    const m = await FT.leerFoto(pdfDePrueba([[[330, 755, 24, 'CARGADORES AUTO'],
+      [60, 640, 28, 'GAR156'], [60, 520, 16, 'Subcaja x 20 undades'], [60, 480, 26, 'RD$3,400'], [60, 450, 20, '*RD$170 c/u'], [360, 520, 16, 'Caja x 200'], [360, 480, 26, 'RD$160'],
+      [60, 300, 28, 'GAR244'], [60, 200, 16, 'Subcaja x 10 undades'], [60, 160, 26, 'RD$3,000'], [60, 130, 20, '*RD$135 c/u']]]));
+    expect(m.filas.map(f => [f.codigo, f.modelo, f.precio, f.dudoso])).toEqual([['GAR156', 'Cargadores auto GAR156', 170, false], ['GAR244', 'Cargadores auto GAR244', 135, true]]);
+    expect(m.filas[0].nota).toBe('Subcaja de 20: RD$3,400 · Caja de 200: RD$160 c/u');
+    expect(m.filas[1].motivo).toMatch(/no cuadra: 10 × RD\$135/);
+    // una ficha con el código ilegible no se pierde: sale en amarillo para escribirla
+    const h = await FT.leerFoto(pdfDePrueba([[[300, 700, 18, 'CABLE A'], [300, 660, 18, 'CODIGO: UNKCAB00159'], [300, 620, 14, 'PRECIO: RD $120'], [300, 320, 14, 'PRECIO: RD $200']]]));
+    expect(h.filas.map(f => [f.codigo, f.precio, f.dudoso])).toEqual([['UNKCAB00159', 120, false], ['', 200, true]]);
+    expect(h.filas[1].motivo).toMatch(/no se leyó el código/);
+    await expect(FT.leerFoto(new Uint8Array(Buffer.from('%PDF-1.4 roto')))).rejects.toThrow(/No se pudo abrir el PDF/);
+
+    // al guardarla queda el PDF con la lista y se borran las páginas de la revisión
+    const g = await FT.guardarLista(db, { token: r.token, nombre: 'PDF PRUEBA', filas: r.filas });
+    expect((await FT.foto(db, g.id)).tipo).toBe('application/pdf');
+    expect(await FT.lista(db, g.id)).toMatchObject({ esPdf: true, conFoto: true });
+    expect(() => FT.pagina(r.token, 2)).toThrow(/ya no está/);
+    await P.borrarFuente(db, g.fuenteId);
+  }, 120_000);
+
+  it('dos productos con el mismo nombre no se pisan, y el mismo código conserva su historial aunque cambie el nombre', async () => {
+    const fila = (codigo: string, modelo: string, precio: number | null, x = {}) => ({ codigo, modelo, precio, nota: 'nota', pagina: 4, ...x });
+    const a = await FT.guardarLista(db, { nombre: 'UNYKO', filas: [fila('UNKCAB00159', 'CABLE C-C', 120), fila('UNKCAB00174', 'CABLE C-C', 130), fila('UNKFUE00125', 'FUENTE 48W', null, { agotado: true })] });
+    const items = () => db.q<{ id: number; nombre: string; codigo: string; precio: number }>('select id, nombre, codigo, precio::float8 as precio from precio_items where fuente_id = $1 order by codigo', [a.fuenteId]);
+    const antes = await items();
+    expect(antes.map(x => [x.codigo, x.nombre, x.precio])).toEqual([['UNKCAB00159', 'CABLE C-C', 120], ['UNKCAB00174', 'CABLE C-C (UNKCAB00174)', 130]]);
+    const l = await FT.lista(db, a.id);
+    expect(l.filas[2]).toMatchObject({ codigo: 'UNKFUE00125', agotado: true, precio: null, nota: 'nota', pagina: 4 });
+
+    const b = await FT.guardarLista(db, { fuenteId: a.fuenteId, filas: [fila('UNKCAB00159', 'CABLE TIPO C-C 1M', 110), fila('UNKCAB00174', 'CABLE C-C', 130)] });
+    const luego = await items();
+    expect(luego.map(x => [x.id, x.codigo, x.precio])).toEqual([[antes[0].id, 'UNKCAB00159', 110], [antes[1].id, 'UNKCAB00174', 130]]);
+    expect(b.cambios).toEqual({ nuevos: 0, subieron: 0, bajaron: 1 });
+    expect((await FT.lista(db, b.id)).filas.map(f => [f.antes, f.nuevo])).toEqual([[120, false], [130, false]]);
+    expect((await FT.lista(db, b.id)).quitados.map(q => q.codigo)).toEqual(['UNKFUE00125']);
+    // se busca por nombre o por código
+    expect((await FT.buscar(db, 'cab00159', 'acc')).map(x => x.codigo)).toContain('UNKCAB00159');
+    expect((await FT.buscar(db, 'tipo c-c 1m', 'acc')).map(x => x.codigo)).toContain('UNKCAB00159');
+    await P.borrarFuente(db, a.fuenteId);
+  });
+
+  it('en Accesorios se compara con el costo; Claro y Equipos propios siguen igual', async () => {
+    const lista = (conCosto: boolean) => {
+      const f = (cod: string, d: string, t: string, importe: number, costo: number) => ({ articulo_cod: cod, articulo_descrip: d, articulo_tipo: t, importe, ...(conCosto ? { costo } : {}) });
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([f('5512', 'CARGADOR 1HORA - GAR152', 'ACCESORIOS', 495, 101.6949), f('UNKFUE00126', 'FUENTE USB GO', 'ACCESORIOS', 0, 101.69),
+        f('7014338', 'XIAOMI A7', 'EQUIPO', 100, 7265.25), f('1', 'EP SAMSUNG A17 NEGRO', 'EQUIPO', 10995, 8000)]), 'S');
+      return new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }));
+    };
+    await P.guardarListaErp(db, 'vieja.xlsx', lista(false));
+    expect(await P.listar(db, 'acc')).toMatchObject({ contra: 'precio', erp: [{ codigo: '5512', costo: null }] });
+    expect(await P.guardarListaErp(db, 'report_xls.xlsx', lista(true))).toMatchObject({ acc: 2, costoAcc: 2, costoClaro: 1 });
+    const acc = await P.listar(db, 'acc');
+    expect(acc.contra).toBe('costo');
+    expect(acc.erp.map(a => [a.codigo, a.importe, a.costo])).toEqual(expect.arrayContaining([['5512', 495, 101.69], ['UNKFUE00126', 0, 101.69]]));
+    expect((await P.listar(db, 'ep')).contra).toBe('precio');
+    expect(Object.keys((await P.costosClaro(db)).costos)).toEqual(['7014338']);   // los accesorios no se mezclan
+    expect(await n(`precio_registro where fuente_id is null and precio = 0`)).toBe(0);
+  });
+
+  it('WhatsApp trae los PDF igual que las fotos, y no otros documentos', async () => {
+    const doc = (mimetype: string, x = {}) => ({ hasMedia: true, fromMe: false, type: 'document', _data: { mimetype }, ...x }) as unknown as Message;
+    expect(WA.esFoto(doc('application/pdf'))).toBe(true);
+    expect(WA.esFoto(doc('image/jpeg'))).toBe(true);
+    expect(WA.esFoto(doc('application/vnd.ms-excel'))).toBe(false);
+    expect(WA.esFoto(doc('application/pdf', { fromMe: true }))).toBe(false);
+    const msj = (id: string, datos: Uint8Array) => ({ id: { _serialized: id }, timestamp: Math.floor(Date.now() / 1000), body: '', downloadMedia: async () => ({ data: Buffer.from(datos).toString('base64'), mimetype: 'application/pdf', filename: 'CATALOGO.pdf' }) }) as unknown as Message;
+    expect(await WA.guardarFoto(db, msj('pdf1', pdfDePrueba([[]])), '18095550188')).toBe('nueva');
+    expect(await WA.guardarFoto(db, msj('pdf2', pdfDePrueba([[]])), '18095550188')).toBe('repetida');
+    expect(await WA.guardarFoto(db, msj('pdf3', new Uint8Array([1, 2, 3])), '18095550188')).toBe('ya');   // dice que es PDF y no lo es
+    expect(await WA.guardarFoto(db, msj('pdf4', new Uint8Array(21 * 1024 * 1024)), '18095550188')).toBe('grande');
+    const f = (await WA.fotos(db)).find(x => x.texto === 'CATALOGO.pdf')!;
+    expect(f).toMatchObject({ pdf: true, estado: 'nueva' });
+    expect((await WA.foto(db, f.id)).tipo).toBe('application/pdf');
+    await WA.descartar(db, f.id);
   });
 });

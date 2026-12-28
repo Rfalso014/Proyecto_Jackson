@@ -258,7 +258,7 @@ describe('lista de precios del ERP', () => {
     const r = leerListaErp(new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })));
     expect(r.sinPrecio).toBe(1);
     expect(r.articulos.map(a => [a.modulo, a.codigo])).toEqual([['ep', '1'], ['ep', '2'], ['acc', '3']]);
-    expect(r.costos).toEqual([]);   // solo los equipos de Claro traen costo
+    expect(r.costos).toEqual([]);   // este archivo no trae la columna «costo»
     expect(r.articulos[0]).toMatchObject({ base: r.articulos[1].base, importe: 10995, marca: 'SAMSUNG', tipo: 'CELULAR', red: '4G' });
     const comp = crearComparador([{ id: 'a', nombre: r.articulos[0].base }, { id: 'b', nombre: 'SAMSUNG A17 256GB/8RAM' }]);
     expect(coincidenciaSegura(comp('Samsung Galaxy A17 128GB'))).toBe(true);
@@ -277,7 +277,7 @@ describe('Claro: costo de la lista del ERP y sugerido sin traslados', () => {
     ]);
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, hoja, 'Sheet1');
     const r = leerListaErp(new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })));
-    expect(r.costos).toEqual([{ codigo: '7013378', costo: 1226.69, fecha: '17/12/2026' }, { codigo: '7014338', costo: 7265.25, fecha: '16/12/2026' }]);
+    expect(r.costos).toEqual([{ modulo: 'claro', codigo: '7013378', costo: 1226.69, fecha: '17/12/2026' }, { modulo: 'claro', codigo: '7014338', costo: 7265.25, fecha: '16/12/2026' }]);
     expect(r.articulos.filter(a => a.modulo === 'claro').map(a => a.codigo)).toEqual(['7014338']);   // la comparación de Precios sigue con el importe
   });
 
@@ -289,6 +289,45 @@ describe('Claro: costo de la lista del ERP y sugerido sin traslados', () => {
     expect(calcModelo(ctx, g).sugerido).toBe(0);                              // contando traslados: el stock alcanza
     expect(calcModelo({ ...ctx, sinTraslados: true }, g).sugerido).toBe(6);   // solo compras
     expect(sugColores({ ...ctx, sinTraslados: true }, g)).toEqual({ Único: 6 });
+  });
+});
+
+describe('catálogos de accesorios: unir por código', async () => {
+  const { claveCodigo, codigosDeArticulo, crearBuscadorCodigos, familiaCodigo } = await import('../src/codigos.ts');
+  const { compararConAnterior } = await import('../src/lista-foto.ts');
+  it('el mismo código aunque cambien los ceros, los guiones o la letra del color', () => {
+    expect(claveCodigo('UNKADA0009')).toBe(claveCodigo('UNKADA00009'));
+    expect(claveCodigo('CAB250N')).toBe(claveCodigo('cab-250'));
+    expect(claveCodigo('UNKCAB00016')).not.toBe(claveCodigo('UNKCAB00160'));
+    for (const x of ['7014338', 'CABLE', '', null, '128GB']) expect(claveCodigo(x)).toBeNull();
+    expect(familiaCodigo('UNKCAB00152')).toBe('UNK'); expect(familiaCodigo('PJ033')).toBe('PJ');
+  });
+  it('busca el código del artículo o el que dice su descripción', () => {
+    expect(codigosDeArticulo('5512', 'CARGADOR 1HORA TIPO C 20W - GAR152')).toEqual(['GAR152']);
+    const b = crearBuscadorCodigos([
+      { codigo: '5512', descripcion: 'CARGADOR 1HORA TIPO C 20W - GAR152', base: 'CARGADOR 1HORA' },
+      { codigo: 'UNKADA00009', descripcion: 'ADAPTADOR UNYKO (REEMPLAZA UNKCAB00152)', base: 'ADAPTADOR' },
+      { codigo: 'UNKCAB00152', descripcion: 'CABLE UNYKO 3M', base: 'CABLE 3M' }]);
+    expect(b('GAR152')).toBe('CARGADOR 1HORA'); expect(b('UNKADA0009')).toBe('ADAPTADOR');
+    expect(b('UNKCAB00152')).toBe('CABLE 3M');   // el código propio manda sobre el que sale en otra descripción
+    expect(b('GAR15')).toBeNull(); expect(b('')).toBeNull();
+  });
+  it('compara con la lista anterior por código aunque el nombre venga escrito distinto', () => {
+    const r = compararConAnterior([{ marca: '', modelo: 'CABLE TYPE-C 1M', codigo: 'UNKCAB00169', precio: 100 }, { marca: '', modelo: 'CABLE TYPE-C 1M', codigo: 'UNKCAB00170', precio: 110 }],
+      [{ marca: '', modelo: 'CABLE TYPE C 1 M', codigo: 'UNKCAB00169', precio: 90 }, { marca: '', modelo: 'OTRO', codigo: 'UNKCAB00171', precio: 50 }]);
+    expect(r.filas.map(f => [f.antes, f.nuevo])).toEqual([[90, false], [null, true]]);
+    expect(r.quitados.map(q => q.codigo)).toEqual(['UNKCAB00171']);
+  });
+  it('la lista del ERP trae el costo de los accesorios, aunque no tengan precio de venta', () => {
+    const hoja = XLSX.utils.json_to_sheet([
+      { articulo_descrip: 'CARGADOR 1HORA - GAR152', importe: 495, costo: 101.6949, articulo_cod: '5512', articulo_tipo: 'ACCESORIOS NO SERIADOS' },
+      { articulo_descrip: 'FUENTE USB GO', importe: 0, costo: 101.69, articulo_cod: 'UNKFUE00126', articulo_tipo: 'ACCESORIOS NO SERIADOS' },
+      { articulo_descrip: 'SIN NADA', importe: 0, costo: 0, articulo_cod: '9', articulo_tipo: 'ACCESORIOS NO SERIADOS' },
+      { articulo_descrip: 'EP SAMSUNG A17 NEGRO', importe: 10995, costo: 8000, articulo_cod: '1', articulo_tipo: 'EQUIPO' }]);
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, hoja, 'Sheet1');
+    const r = leerListaErp(new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })));
+    expect(r.costos.map(c => [c.modulo, c.codigo, c.costo])).toEqual([['acc', '5512', 101.69], ['acc', 'UNKFUE00126', 101.69]]);
+    expect(r.articulos.map(a => [a.modulo, a.codigo, a.importe])).toEqual([['acc', '5512', 495], ['acc', 'UNKFUE00126', 0], ['ep', '1', 10995]]);
   });
 });
 

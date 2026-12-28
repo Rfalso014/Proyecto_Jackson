@@ -63,7 +63,7 @@ export interface NuevaCarga {
   conservarPedido?: boolean;
 }
 /** Hojas nuevas en uso: «Comprar» empieza vacío en ese módulo. Lo que había no se borra, queda aparte como «reemplazado»
- *  (no sale en pantallas, ni en el histórico, ni en la Ruta). */
+ *  (no sale en el histórico ni en la Ruta) y «Comprar» ofrece recuperarlo: ver pedidoAnterior. */
 export async function vaciarPedidoActual(q: Db['q'], modulo: Modulo) {
   await q(`update pedidos p set estado = 'reemplazado' where modulo = $1 and estado = 'borrador'
     and (exists (select 1 from pedido_lineas l where l.pedido_id = p.id) or exists (select 1 from pedido_revisados r where r.pedido_id = p.id))`, [modulo]);
@@ -316,15 +316,18 @@ export async function leerPedido(db: Db, id: number, modulo: Modulo): Promise<Pe
   const revisados = (await db.q<{ modelo_id: string }>('select modelo_id from pedido_revisados where pedido_id = $1', [id])).map(r => r.modelo_id);
   return { id: p.id, modulo, estado: p.estado, lineas, revisados };
 }
+async function escribirLineas(q: Db['q'], pedidoId: number, lineas: LineaPedido[]) {
+  await q('delete from pedido_lineas where pedido_id = $1', [pedidoId]);
+  for (const l of lineas) if (l.cantidad > 0) await q('insert into pedido_lineas (pedido_id, codigo, cantidad, origen, reparto, disponible, tocadas) values ($1,$2,$3,$4,$5,$6,$7)',
+    [pedidoId, l.codigo, Math.round(l.cantidad), l.origen, l.reparto ? JSON.stringify(l.reparto) : null, l.disponible ?? null, l.reparto && l.tocadas?.length ? JSON.stringify(l.tocadas) : null]);
+}
 /** `id`: el pedido que tenía abierto la pantalla. Si ya no es el actual (se importaron hojas nuevas o se marcó enviado),
  *  no se guarda: una pestaña vieja volvería a llenar «Comprar» con las cantidades de antes. */
 export async function guardarLineas(db: Db, modulo: Modulo, lineas: LineaPedido[], id?: number): Promise<Pedido> {
   const p = await pedidoActual(db, modulo);
   if (id != null && id !== p.id) throw Object.assign(new Error('este pedido ya se cerró o se importaron hojas nuevas. «Comprar» empieza de nuevo.'), { statusCode: 409 });
   await db.tx(async q => {
-    await q('delete from pedido_lineas where pedido_id = $1', [p.id]);
-    for (const l of lineas) if (l.cantidad > 0) await q('insert into pedido_lineas (pedido_id, codigo, cantidad, origen, reparto, disponible, tocadas) values ($1,$2,$3,$4,$5,$6,$7)',
-      [p.id, l.codigo, Math.round(l.cantidad), l.origen, l.reparto ? JSON.stringify(l.reparto) : null, l.disponible ?? null, l.reparto && l.tocadas?.length ? JSON.stringify(l.tocadas) : null]);
+    await escribirLineas(q, p.id!, lineas);
     await q('update pedidos set actualizado = now() where id = $1', [p.id]);
   });
   // el reparto aprendido se va llenando a medida que escribes en «Enviar» (no hace falta marcar el pedido como enviado)
@@ -352,6 +355,50 @@ export async function marcarRevisado(db: Db, modulo: Modulo, modeloId: string, v
   if (valor) await db.q('insert into pedido_revisados (pedido_id, modelo_id) values ($1,$2) on conflict do nothing', [p.id, modeloId]);
   else await db.q('delete from pedido_revisados where pedido_id = $1 and modelo_id = $2', [p.id, modeloId]);
   return (await db.q<{ modelo_id: string }>('select modelo_id from pedido_revisados where pedido_id = $1', [p.id])).map(r => r.modelo_id);
+}
+/* ---- el pedido que se vació al importar: recuperar o descartar ---- */
+export interface PedidoAnterior { id: number; fecha: string; lineas: { codigo: string; cantidad: number }[];
+  /** Lo que ya no viene en las hojas en uso: no se puede recuperar porque no saldría en la tabla. */
+  faltan: { codigo: string; nombre: string; cantidad: number }[] }
+async function codigosEnUso(db: Db, modulo: Modulo) {
+  return new Set((await db.q<{ codigo: string }>(`select distinct codigo from carga_filas where carga_id =
+    (select id from cargas where modulo = $1 and colocada order by creado desc limit 1)`, [modulo])).map(r => r.codigo));
+}
+/** El más reciente sin enviar que se vació al importar hojas nuevas; null si no hay ninguno esperando. */
+export async function pedidoAnterior(db: Db, modulo: Modulo): Promise<PedidoAnterior | null> {
+  const [p] = await db.q<{ id: number; actualizado: string }>(`select id, actualizado from pedidos p where modulo = $1 and estado = 'reemplazado'
+    and exists (select 1 from pedido_lineas l where l.pedido_id = p.id) order by actualizado desc, id desc limit 1`, [modulo]);
+  if (!p) return null;
+  const ls = await db.q<{ codigo: string; cantidad: number; nombre: string | null }>(`select l.codigo, l.cantidad, a.nombre from pedido_lineas l
+    left join articulos a on a.modulo = $2 and a.codigo = l.codigo where l.pedido_id = $1 order by l.codigo`, [p.id, modulo]);
+  const hay = await codigosEnUso(db, modulo);
+  return { id: p.id, fecha: p.actualizado, lineas: ls.filter(l => hay.has(l.codigo)).map(l => ({ codigo: l.codigo, cantidad: l.cantidad })),
+    faltan: ls.filter(l => !hay.has(l.codigo)).map(l => ({ codigo: l.codigo, nombre: l.nombre ?? l.codigo, cantidad: l.cantidad })) };
+}
+/** Vuelve a ser el pedido en curso. Es el mismo pedido (mismo número), no una copia: así el reparto aprendido no se cuenta dos veces.
+ *  Lo que ya pusiste después de importar manda sobre lo viejo. Lo que no se recupera queda en el otro pedido, como «descartado». */
+export async function recuperarPedido(db: Db, modulo: Modulo, id: number): Promise<Pedido> {
+  const actual = await pedidoActual(db, modulo), hay = await codigosEnUso(db, modulo);
+  await db.tx(async q => {
+    const [v] = await q<{ id: number }>(`update pedidos set estado = 'borrador', actualizado = now() where id = $1 and modulo = $2 and estado = 'reemplazado' returning id`, [id, modulo]);
+    if (!v) throw Object.assign(new Error('Ese pedido ya se recuperó o se descartó.'), { statusCode: 409 });
+    const leer = (n: number) => q<LineaPedido>('select codigo, cantidad, origen, reparto, disponible, tocadas from pedido_lineas where pedido_id = $1', [n]);
+    const viejas = await leer(id), nuevas = await leer(actual.id!), puestas = new Set(nuevas.map(l => l.codigo));
+    const vuelve = (l: LineaPedido) => hay.has(l.codigo) && !puestas.has(l.codigo);
+    await escribirLineas(q, id, [...viejas.filter(vuelve), ...nuevas]);
+    await escribirLineas(q, actual.id!, viejas.filter(l => !vuelve(l)));
+    await q('insert into pedido_revisados (pedido_id, modelo_id) select $1, modelo_id from pedido_revisados where pedido_id = $2 on conflict do nothing', [id, actual.id]);
+    await q(`update pedidos set estado = 'descartado' where id = $1`, [actual.id]);
+    await q(`delete from reparto_habitos where fuente = 'app' and modulo = $1 and referencia = $2`, [modulo, `pedido ${actual.id}`]);
+  });
+  const p = await leerPedido(db, id, modulo);
+  try { await H.aprenderDePedido(db, modulo, id, p.lineas, await datosParaAprender(db, modulo, p.lineas.filter(l => l.tocadas?.length).map(l => l.codigo))); }
+  catch (e) { console.error('No se pudo aprender del reparto:', (e as Error).message); }
+  return p;
+}
+export async function descartarPedido(db: Db, modulo: Modulo, id: number) {
+  const [p] = await db.q<{ id: number }>(`update pedidos set estado = 'descartado' where id = $1 and modulo = $2 and estado = 'reemplazado' returning id`, [id, modulo]);
+  if (!p) throw Object.assign(new Error('Ese pedido ya se recuperó o se descartó.'), { statusCode: 409 });
 }
 /** Reparto por tienda (ids) de cada línea: el guardado a mano o, si no hay, el sugerido con la carga indicada. */
 async function repartoResuelto(db: Db, modulo: Modulo, lineas: LineaPedido[], cargaId: number | undefined, cob: number) {
@@ -383,11 +430,11 @@ export async function marcarEnviado(db: Db, modulo: Modulo, id: number, cob = 15
   if (p.estado !== 'enviado') for (const l of p.lineas) {
     const [a] = await db.q<{ nombre: string }>('select nombre from articulos where modulo = $1 and codigo = $2', [modulo, l.codigo]);
     const [e] = await db.q<{ importe: number }>('select importe::float8 as importe from erp_precios where modulo = $1 and codigo = $2', [modulo, l.codigo]);
-    const [ct] = modulo === 'claro' ? await db.q<{ costo: number }>('select costo::float8 as costo from erp_costos where codigo = $1', [l.codigo]) : [];
+    const [ct] = modulo === 'claro' ? await db.q<{ costo: number }>(`select costo::float8 as costo from erp_costos where modulo = 'claro' and codigo = $1`, [l.codigo]) : [];
     const sup = (Array.isArray(precios[l.codigo]) ? precios[l.codigo] : []).slice(0, 12)
       .map(x => ({ fuente: String(x?.fuente ?? '').slice(0, 80), precio: Math.round(Number(x?.precio) || 0) })).filter(x => x.fuente && x.precio > 0)
       .sort((x, y) => x.precio - y.precio);
-    await db.q('update pedido_lineas set nombre = $3, precios = $4 where pedido_id = $1 and codigo = $2', [id, l.codigo, a?.nombre ?? null, JSON.stringify({ erp: e?.importe ?? null, ...(ct ? { costo: ct.costo } : {}), suplidores: sup })]);
+    await db.q('update pedido_lineas set nombre = $3, precios = $4 where pedido_id = $1 and codigo = $2', [id, l.codigo, a?.nombre ?? null, JSON.stringify({ erp: e?.importe || null, ...(ct ? { costo: ct.costo } : {}), suplidores: sup })]);
   }
   await db.q(`update pedidos set estado = 'enviado', enviado = now() where id = $1 and modulo = $2`, [id, modulo]);
   await db.q('insert into eventos (tipo, modulo, detalle) values ($1,$2,$3)', ['pedido_enviado', modulo, JSON.stringify({ id })]);

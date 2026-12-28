@@ -13,9 +13,10 @@ import QRCode from 'qrcode';
 import type { Client, Message } from 'whatsapp-web.js';
 import type { Db } from './db.ts';
 import { DATOS } from './entrada.ts';
+import { tipoDe } from './fotos.ts';
 
 const SESION = join(DATOS, 'whatsapp');
-const MAX_FOTO = 15 * 1024 * 1024;
+const MAX_FOTO = 20 * 1024 * 1024;   // lo mismo que se puede subir a mano (los catálogos en PDF pesan 10 MB o más)
 const err = (msg: string, code = 400) => Object.assign(new Error(msg), { statusCode: code });
 
 export type EstadoWa = 'apagado' | 'iniciando' | 'qr' | 'conectado';
@@ -192,11 +193,11 @@ export async function quitarNumero(db: Db, id: number) {
 }
 
 /* ---------------- fotos ---------------- */
-export interface FotoWa { id: number; numero: string; quien: string; fuenteId: number | null; suplidor: string | null; fecha: string; texto: string; estado: 'nueva' | 'leida' | 'descartada'; listaId: number | null; yaLeida: string | null }
+export interface FotoWa { id: number; numero: string; quien: string; fuenteId: number | null; suplidor: string | null; fecha: string; texto: string; estado: 'nueva' | 'leida' | 'descartada'; listaId: number | null; yaLeida: string | null; pdf: boolean }
 
 /** Las nuevas y las leídas de la última semana (para ver qué se hizo). */
 export const fotos = (db: Db) => db.q<FotoWa>(`select w.id, w.numero, coalesce(n.nombre, '') as quien, n.fuente_id as "fuenteId", f.nombre as suplidor,
-    w.fecha, w.texto, w.estado, w.lista_id as "listaId",
+    w.fecha, w.texto, w.estado, w.lista_id as "listaId", coalesce(w.foto_tipo = 'application/pdf', false) as pdf,
     case when w.estado = 'nueva' then (select max(x.fecha) from whatsapp_fotos x where x.huella = w.huella and x.estado = 'leida' and x.id <> w.id) end as "yaLeida"
   from whatsapp_fotos w left join whatsapp_numeros n on n.numero = w.numero left join precio_fuentes f on f.id = n.fuente_id
   where w.estado = 'nueva' or (w.estado = 'leida' and w.creado > now() - interval '7 days')
@@ -219,19 +220,23 @@ export async function marcarLeida(db: Db, id: number, listaId: number) {
   await db.q(`update whatsapp_fotos set estado = 'leida', foto = null, lista_id = $2 where id = $1`, [id, listaId]);
 }
 
-const esFoto = (m: Message) => m.hasMedia && !m.fromMe && (m.type === 'image'
-  || (m.type === 'document' && /^image\//.test(String((m as unknown as { _data?: { mimetype?: string } })._data?.mimetype ?? ''))));
+/** Una foto, o un documento que sea foto o PDF (los catálogos de accesorios llegan en PDF). */
+export const esFoto = (m: Message) => m.hasMedia && !m.fromMe && (m.type === 'image'
+  || (m.type === 'document' && /^(image\/|application\/pdf)/.test(String((m as unknown as { _data?: { mimetype?: string } })._data?.mimetype ?? ''))));
 
 /** Guarda una foto (si no se trajo antes). Si la misma imagen ya está pendiente de leer, no se pone dos veces;
     si ya se leyó antes, sale igual (avisando que es la misma). */
-export async function guardarFoto(db: Db, m: Message, numero: string): Promise<'nueva' | 'repetida' | 'ya' | 'fallo'> {
+export async function guardarFoto(db: Db, m: Message, numero: string): Promise<'nueva' | 'repetida' | 'ya' | 'fallo' | 'grande'> {
   const id = m.id?._serialized;
   if (!id) return 'ya';
   if ((await db.q('select 1 from whatsapp_fotos where mensaje_id = $1', [id])).length) return 'ya';
   const media = await m.downloadMedia().catch(() => undefined);
   if (!media?.data) return 'fallo';
   const datos = Buffer.from(media.data, 'base64');
-  if (datos.length > MAX_FOTO) return 'ya';
+  if (datos.length > MAX_FOTO) return 'grande';
+  const esPdf = tipoDe(datos) === 'pdf';
+  if (/pdf/i.test(media.mimetype) && !esPdf) return 'ya';                 // dice que es PDF y no lo es
+  const tipo = esPdf ? 'application/pdf' : media.mimetype;
   const huella = createHash('md5').update(datos).digest('hex');
   const [igual] = await db.q<{ estado: 'nueva' | 'leida'; fecha: string }>(`select estado, fecha from whatsapp_fotos where huella = $1 and estado in ('nueva', 'leida')
     order by (estado = 'nueva') desc, fecha desc limit 1`, [huella]);
@@ -239,7 +244,7 @@ export async function guardarFoto(db: Db, m: Message, numero: string): Promise<'
   const fecha = new Date(m.timestamp * 1000).toISOString();
   const r = await db.q(`insert into whatsapp_fotos (mensaje_id, numero, fecha, texto, foto, foto_tipo, huella, estado) values ($1,$2,$3,$4,$5,$6,$7,$8)
     on conflict (mensaje_id) do nothing returning id`,
-    [id, numero, fecha, String(m.body ?? '').slice(0, 500), repetida ? null : datos, media.mimetype, huella, repetida ? 'descartada' : 'nueva']);
+    [id, numero, fecha, String(m.body || media.filename || '').slice(0, 500), repetida ? null : datos, tipo, huella, repetida ? 'descartada' : 'nueva']);
   if (!r.length) return 'ya';
   if (igual) {                                                            // misma imagen que una pendiente o ya leída: se avisa
     repetidas.push({ n: ++nRepetidas, cuando: new Date().toISOString(), numero, fecha, igualA: repetida ? 'pendiente' : 'leida', fechaOriginal: new Date(igual.fecha).toISOString() });
@@ -261,7 +266,7 @@ async function recibir(c: Client, db: Db, m: Message, log: (t: string) => void) 
   const [n] = await db.q<{ numero: string }>('select numero from whatsapp_numeros where numero = $1 or right(numero, 10) = right($1, 10) limit 1', [numero]);
   if (!n) return;
   const r = await guardarFoto(db, m, n.numero);
-  if (r === 'nueva' || r === 'repetida') log(`WhatsApp: llegó una foto ${r === 'nueva' ? 'nueva' : 'repetida (ya estaba pendiente)'} de ${n.numero}`);
+  if (r === 'nueva' || r === 'repetida') log(`WhatsApp: llegó una foto o PDF ${r === 'nueva' ? 'nueva' : 'repetida (ya estaba pendiente)'} de ${n.numero}`);
 }
 
 /** Trae las fotos nuevas de los últimos `dias` días de cada número agregado. */
@@ -292,7 +297,8 @@ export async function buscar(db: Db, dias: number, log: (t: string) => void = ()
           const id = m.id?._serialized;
           if (!id || vistos.has(id) || m.timestamp * 1000 < desde || !esFoto(m)) continue;
           const r = await guardarFoto(db, m, n.numero);
-          if (r === 'fallo') { errores.push(`${quien}: una foto no se pudo bajar (se intenta en la próxima búsqueda).`); continue; }
+          if (r === 'fallo') { errores.push(`${quien}: una foto o PDF no se pudo bajar (se intenta en la próxima búsqueda).`); continue; }
+          if (r === 'grande') { errores.push(`${quien}: un archivo pasa de ${MAX_FOTO / 1024 / 1024} MB y no se trajo. Bájalo y súbelo en partes.`); continue; }
           vistos.add(id);
           if (r === 'nueva') nuevas++;
           if (r === 'repetida') repetidasAhora++;

@@ -14,6 +14,8 @@ export interface Estado {
   lineas: Lineas;
   setLineas: (f: (l: Lineas) => Lineas) => void;
   pedidoId: number | null;
+  /** Guarda ya lo último que se escribió (normalmente espera 450 ms). Falla si el pedido ya no es el actual. */
+  guardarYa: () => Promise<void>;
   aviso: (texto: string, tipo?: 'info' | 'success' | 'warning' | 'error') => void;
   abrirModelo: (id: string) => void;
   setCob: (dias: number) => void;

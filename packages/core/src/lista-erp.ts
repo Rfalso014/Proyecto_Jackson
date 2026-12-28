@@ -6,8 +6,9 @@ import type { Modulo } from './tipos.ts';
 
 export interface ArticuloErp { modulo: Modulo; codigo: string; descripcion: string; base: string; importe: number; marca: string; tipo: string; red: string }
 
-/** Costo de un equipo de Claro (columna «costo», sin ITBIS) y su fecha («fecha_costo»). En Claro el «importe» viene en 0 o 100, así que el precio útil es el costo. */
-export interface CostoErp { codigo: string; costo: number; fecha: string }
+/** Costo (columna «costo», sin ITBIS) y su fecha («fecha_costo») de los equipos de Claro y los accesorios. En Claro el «importe» viene
+    en 0 o 100, así que el precio útil es el costo; en Accesorios los suplidores se comparan contra lo que te cuesta. */
+export interface CostoErp { modulo: Modulo; codigo: string; costo: number; fecha: string }
 
 /** fecha_costo puede venir como texto ("26/11/2026"), como fecha o como número de Excel. */
 function fechaTexto(v: unknown): string {
@@ -39,8 +40,8 @@ export function leerListaErp(datos: Uint8Array): { articulos: ArticuloErp[]; cos
     const modulo = moduloDeArticulo(descripcion, texto(r.articulo_tipo));
     if (!descripcion || !modulo) continue;
     const costo = Number(r.costo) || 0, cod = texto(r.articulo_cod);
-    if (modulo === 'claro' && costo > 0 && cod && !conCosto.has(cod)) { conCosto.add(cod); costos.push({ codigo: cod, costo: Math.round(costo * 100) / 100, fecha: fechaTexto(r.fecha_costo) }); }
-    if (importe <= 0) { sinPrecio++; continue; }
+    if (modulo !== 'ep' && costo > 0 && cod && !conCosto.has(modulo + cod)) { conCosto.add(modulo + cod); costos.push({ modulo, codigo: cod, costo: Math.round(costo * 100) / 100, fecha: fechaTexto(r.fecha_costo) }); }
+    if (importe <= 0) { sinPrecio++; if (modulo !== 'acc' || costo <= 0) continue; }   // un accesorio sin precio de venta pero con costo sí se compara
     const codigo = texto(r.articulo_cod) || texto(r.id) || descripcion;
     if (vistos.has(modulo + codigo)) continue; vistos.add(modulo + codigo);
     const red = texto(r.atributoGr5__atr_descrip);

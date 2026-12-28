@@ -1,8 +1,11 @@
 /* Constantes del pedido que también usa la web (sin depender de la librería de Excel). */
 export const ALMACENES_CLARO: Record<string, string> = { virella: 'CAD Virella (Santiago)', stodgo: 'CAD Santo Domingo', sanfran: 'CAD San Francisco' };
-export const SUPLIDORES = ['YO SMART', 'BRITO', 'BTS', 'Smartworld', 'CUBITT', 'ALTA SEÑAL'];
+/** A quién se le compra en cada módulo; el primero es el que sale puesto. */
+const SUPLIDORES_EP = ['YO SMART', 'BRITO', 'BTS', 'Smartworld', 'CUBITT', 'ALTA SEÑAL'];
+const SUPLIDORES_ACC = ['BTS', '1HORA', 'UNYKO', 'OSORIO', 'ALTA SEÑAL'];
+export const suplidoresDe = (modulo: string) => modulo === 'acc' ? SUPLIDORES_ACC : SUPLIDORES_EP;
 export const origenTexto = (modulo: string, origen: string) => modulo === 'claro' ? (ALMACENES_CLARO[origen] || origen) : origen;
-export const origenPorDefecto = (modulo: string) => modulo === 'claro' ? 'virella' : SUPLIDORES[0];
+export const origenPorDefecto = (modulo: string) => modulo === 'claro' ? 'virella' : suplidoresDe(modulo)[0];
 
 /* ---- Quincena: la mercancía tiene que estar en las tiendas antes del día de cobro (15 y 30; en febrero, el último día). ---- */
 export interface Quincena { cobro: Date; llegar: Date; jueves: Date | null; dias: number }

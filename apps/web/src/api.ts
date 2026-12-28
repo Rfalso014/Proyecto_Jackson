@@ -34,6 +34,8 @@ export interface Ajustes { ultimaCarga: number | null; desconocidas: string[]; i
 export interface CargaListada { id: number; creado: string; desde: string | null; hasta: string | null; dias: number; nombre_ventas: string; nombre_existencia: string; resumen: ResumenCarga }
 export interface PedidoListado { id: number; estado: Pedido['estado']; creado: string; actualizado: string; enviado: string | null; unidades: number; lineas: number }
 
+/** Pedido sin enviar que se vació al importar hojas nuevas. */
+export interface PedidoAnterior { id: number; fecha: string; lineas: { codigo: string; cantidad: number }[]; faltan: { codigo: string; nombre: string; cantidad: number }[] }
 export interface EnvioHist { id: number; estado: 'borrador' | 'enviado'; fecha: string; lineas: { codigo: string; cantidad: number; reparto: Record<string, number> }[] }
 export interface VentasCarga { id: number; creado: string; desde: string | null; hasta: string | null; dias: number; total: number; porTienda: Record<string, number> }
 export interface QuiebresCarga { id: number; creado: string; desde: string | null; hasta: string | null; equipos: number; tiendasAfectadas: number; pares: [string, number][] }
@@ -43,23 +45,24 @@ export interface EstadoWa { estado: 'apagado' | 'iniciando' | 'qr' | 'conectado'
   paso?: 'abriendo' | 'vinculado' | 'cargando' | null; carga?: number | null; conSesion?: boolean; qrHasta?: string | null;
   buscando: boolean; ultimaBusqueda: { cuando: string; nuevas: number; errores: string[] } | null; haySesion: boolean; numeros: NumeroWa[];
   repetidas?: { n: number; cuando: string; numero: string; fecha: string; igualA: 'pendiente' | 'leida'; fechaOriginal: string }[] }
-export interface FotoWa { id: number; numero: string; quien: string; fuenteId: number | null; suplidor: string | null; fecha: string; texto: string; estado: 'nueva' | 'leida' | 'descartada'; listaId: number | null; yaLeida: string | null }
+export interface FotoWa { id: number; numero: string; quien: string; fuenteId: number | null; suplidor: string | null; fecha: string; texto: string; estado: 'nueva' | 'leida' | 'descartada'; listaId: number | null; yaLeida: string | null; pdf: boolean }
 export interface FuentePrecio { id: number; nombre: string; url: string; grupo: GrupoPrecio; activo: boolean; estado: 'ok' | 'vacia' | 'js' | 'pdf' | 'foto' | 'login' | 'error' | null; detalle: string | null; leida: string | null; tipo: 'enlace' | 'foto'; vigencia?: string | null; listaId?: number | null }
-export interface ItemPrecio { id: number; fuente: number; nombre: string; precio: number; anterior: number | null; visto: string; modulo: string | null; modeloId: string | null; vinculo: 'pendiente' | 'confirmado' | 'ignorado' }
-export interface ArticuloErp { codigo: string; descripcion: string; base: string; importe: number; marca: string; tipo: string; red: string }
-export interface FilaLeida { marca: string; modelo: string; precio: number | null; dudoso: boolean; motivo: string; columna: number; caja: [number, number, number, number] }
-export interface LecturaFoto { token: string; proveedor: string; vigencia: string; filas: FilaLeida[]; ancho: number; alto: number; segundos: number }
+export interface ItemPrecio { id: number; fuente: number; nombre: string; precio: number; anterior: number | null; visto: string; modulo: string | null; modeloId: string | null; vinculo: 'pendiente' | 'confirmado' | 'ignorado'; codigo: string | null }
+export interface ArticuloErp { codigo: string; descripcion: string; base: string; importe: number; marca: string; tipo: string; red: string; costo: number | null }
+export interface FilaLeida { marca: string; modelo: string; precio: number | null; dudoso: boolean; motivo: string; columna: number; caja: [number, number, number, number]; codigo?: string; nota?: string; agotado?: boolean; pagina?: number }
+export interface LecturaFoto { token: string; proveedor: string; vigencia: string; filas: FilaLeida[]; ancho: number; alto: number; segundos: number; paginas?: { ancho: number; alto: number }[] }
 export interface ResumenListaFoto { id: number; vigencia: string | null; creado: string; filas: number; precios: number }
-export interface ListaFoto { id: number; fuenteId: number; suplidor: string; vigencia: string | null; itbis: boolean; creado: string; conFoto: boolean; enUso: boolean;
-  anterior: { id: number; vigencia: string | null } | null; filas: { marca: string; modelo: string; nombre: string; precio: number | null; antes: number | null; nuevo: boolean; revisada: boolean; duda: string | null }[];
-  quitados: { marca: string; modelo: string; precio: number | null }[]; listas: ResumenListaFoto[] }
-export interface ResultadoBusqueda { via: 'foto' | 'enlace'; fuente: string; fuenteId: number; listaId: number | null; fecha: string | null; modelo: string; precio: number | null; enUso: boolean }
+export interface ListaFoto { id: number; fuenteId: number; suplidor: string; vigencia: string | null; itbis: boolean; creado: string; conFoto: boolean; esPdf: boolean; enUso: boolean;
+  anterior: { id: number; vigencia: string | null } | null; filas: { marca: string; modelo: string; nombre: string; precio: number | null; antes: number | null; nuevo: boolean; revisada: boolean; duda: string | null; codigo: string | null; nota: string | null; agotado: boolean; pagina: number | null }[];
+  quitados: { marca: string; modelo: string; precio: number | null; codigo?: string | null }[]; listas: ResumenListaFoto[] }
+export interface ResultadoBusqueda { via: 'foto' | 'enlace'; fuente: string; fuenteId: number; listaId: number | null; fecha: string | null; modelo: string; precio: number | null; enUso: boolean; codigo: string | null; agotado: boolean }
 export interface MemoriaPrecio { huella: string; modeloId: string | null; vinculo: 'confirmado' | 'ignorado'; ejemplo: string; creado: string }
 export interface RegistroPrecio { id: number; fuenteId: number | null; fuente: string; nombre: string; codigo: string | null; precio: number; anterior: number | null; visto: string }
 export interface LineaRegistro { codigo: string; nombre: string | null; cantidad: number; origen: string; reparto: Record<string, number> | null; precios: { erp: number | null; suplidores: { fuente: string; precio: number }[] } | null }
 export interface EventoRegistro { id: number; creado: string; tipo: string; modulo: Modulo | null; usuario: string | null; detalle: Record<string, any> | null }
 export interface Registro { eventos: EventoRegistro[]; pedidos: Record<string, { enviado: string | null; lineas: LineaRegistro[] }>; tiendas: Record<string, string> }
-export interface Precios { grupo: GrupoPrecio; fuentes: FuentePrecio[]; items: ItemPrecio[]; lista: { nombre: string; creado: string } | null; erp: ArticuloErp[]; memoria: MemoriaPrecio[] }
+/** «contra»: los suplidores se comparan con tu precio (importe) o, en Accesorios, con tu costo (sin ITBIS en la lista: se le suma). */
+export interface Precios { grupo: GrupoPrecio; modulo: Modulo; contra: 'costo' | 'precio'; fuentes: FuentePrecio[]; items: ItemPrecio[]; lista: { nombre: string; creado: string } | null; erp: ArticuloErp[]; memoria: MemoriaPrecio[] }
 
 export type TipoBot = 'ventas' | 'existencia' | 'precios';
 export interface ReporteBot { id: number; nombre: string; tipo: TipoBot | null; modulo: Modulo | null; url: string; activo: boolean; creado: string | null; modificado: string | null; navegador: string | null; periodo_rel?: { meses?: number; dias?: number; hasta?: 'ayer' | 'hoy' } | null; reconocido?: boolean;
@@ -76,7 +79,7 @@ export interface CargaEnEspera { id: number; modulo: Modulo; creado: string; des
   articulos: number; vendidas: number; existencia: number; actual: { desde: string | null; hasta: string | null; creado: string } | null }
 export interface HojaReporte { hoja: string; tipo: 'ventas' | 'existencia' | 'precios' | null; desde: string | null; hasta: string | null; filas: number }
 export interface Nuevos { cargas: CargaEnEspera[]; lista: { id: number; nombre: string; creado: string; resumen: { ep: number; claro: number; acc: number } } | null }
-export interface UltimasHojas { cargas: { id: number; modulo: Modulo; creado: string; desde: string | null; hasta: string | null; dias: number; nombre_ventas: string; nombre_existencia: string; origen: string | null }[]; lista: { nombre: string; creado: string; resumen?: { ep?: number; claro?: number; acc?: number; costoClaro?: number } | null } | null }
+export interface UltimasHojas { cargas: { id: number; modulo: Modulo; creado: string; desde: string | null; hasta: string | null; dias: number; nombre_ventas: string; nombre_existencia: string; origen: string | null }[]; lista: { nombre: string; creado: string; resumen?: { ep?: number; claro?: number; acc?: number; costoClaro?: number; costoAcc?: number } | null } | null }
 export interface CostosClaro { lista: { nombre: string; creado: string } | null; costos: Record<string, { costo: number; fecha: string | null }> }
 export interface HojaReconocida { hoja: string; tipo: 'ventas' | 'existencia' | 'precios' | null; desde: string | null; hasta: string | null; filas: number }
 export interface EstadoEntrada { ruta: string; carpetaProcesados: string; carpetaErrores: string; revision: string | null; esperando: string[];
@@ -145,6 +148,9 @@ export const api = {
   restaurar: (id: number) => pedir<{ nombre: string }>(`/api/precios/papelera/${id}/restaurar`, { method: 'POST', body: '{}' }),
   revisarPrecios: (m: Modulo) => pedir<{ id: number; estado: string; detalle: string; productos: number; cambios: { nuevos: number; subieron: number; bajaron: number } }[]>('/api/precios/revisar', { method: 'POST', body: JSON.stringify({ modulo: m }) }),
   pedido: (m: Modulo) => pedir<Pedido>(`/api/pedidos/actual?modulo=${m}`),
+  pedidoAnterior: (m: Modulo) => pedir<{ pedido: PedidoAnterior | null }>(`/api/pedidos/anterior?modulo=${m}`),
+  recuperarPedido: (m: Modulo, id: number) => pedir<Pedido>(`/api/pedidos/${id}/recuperar?modulo=${m}`, { method: 'POST', body: '{}' }),
+  descartarPedido: (m: Modulo, id: number) => pedir<{ ok: boolean }>(`/api/pedidos/${id}/descartar?modulo=${m}`, { method: 'POST', body: '{}' }),
   guardarPedido: (m: Modulo, lineas: LineaPedido[], id: number) => pedir<Pedido>('/api/pedidos/actual', { method: 'PUT', body: JSON.stringify({ modulo: m, lineas, id }) }),
   correo: (m: Modulo, id: number, cob: number) => pedir<{ asunto: string; cuerpo: string }>(`/api/pedidos/${id}/correo?modulo=${m}&cob=${cob}`, { method: 'POST', body: '{}' }),
   enviado: (m: Modulo, id: number, cob = 15, precios: Record<string, { fuente: string; precio: number }[]> = {}) => pedir<Pedido>(`/api/pedidos/${id}/enviado?modulo=${m}&cob=${cob}`, { method: 'POST', body: JSON.stringify({ precios }) }),
@@ -202,9 +208,9 @@ export const api = {
     x.onerror = () => mal(new Error('No se pudo conectar con la app. Revisa que el servidor esté encendido.'));
     x.send(fd);
   }),
-  subirListaErp: (fd: FormData) => pedir<{ filas: number; sinPrecio: number; ep: number; claro: number; acc: number; costoClaro?: number }>('/api/precios/erp', { method: 'POST', body: fd }),
+  subirListaErp: (fd: FormData) => pedir<{ filas: number; sinPrecio: number; ep: number; claro: number; acc: number; costoClaro?: number; costoAcc?: number }>('/api/precios/erp', { method: 'POST', body: fd }),
   leerFoto: (fd: FormData) => pedir<LecturaFoto>('/api/precios/foto/leer', { method: 'POST', body: fd }),
-  guardarListaFoto: (b: { token?: string; fuenteId?: number | null; nombre?: string; vigencia?: string | null; itbis: boolean; filas: { marca: string; modelo: string; precio: number | null; revisada: boolean; duda: string | null }[] }) =>
+  guardarListaFoto: (b: { token?: string; fuenteId?: number | null; nombre?: string; vigencia?: string | null; itbis: boolean; filas: { marca: string; modelo: string; precio: number | null; revisada: boolean; duda: string | null; codigo?: string | null; nota?: string | null; agotado?: boolean; pagina?: number | null }[] }) =>
     pedir<{ id: number }>('/api/precios/listas', { method: 'POST', body: JSON.stringify(b) }),
   listaFoto: (id: number) => pedir<ListaFoto>(`/api/precios/listas/${id}`),
   whatsapp: () => pedir<EstadoWa>('/api/whatsapp'),

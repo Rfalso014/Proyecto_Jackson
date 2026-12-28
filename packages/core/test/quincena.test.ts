@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { proximaQuincena } from '../src/pedido-ui.ts';
+import { origenPorDefecto, proximaQuincena, suplidoresDe } from '../src/pedido-ui.ts';
 
 const f = (d: Date | null) => d ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : null;
 
@@ -19,5 +19,13 @@ describe('proximaQuincena', () => {
   it('febrero cobra el último día; después del 30 salta al mes siguiente', () => {
     expect(f(proximaQuincena(new Date(2027, 1, 20)).cobro)).toBe('2027-02-28');
     expect(f(proximaQuincena(new Date(2026, 11, 31)).cobro)).toBe('2027-01-15');
+  });
+});
+
+describe('suplidores del pedido', () => {
+  it('Accesorios tiene los suyos y Equipos propios sigue igual', () => {
+    expect(suplidoresDe('acc')).toEqual(['BTS', '1HORA', 'UNYKO', 'OSORIO', 'ALTA SEÑAL']);
+    expect(suplidoresDe('ep')).toContain('YO SMART');
+    expect([origenPorDefecto('acc'), origenPorDefecto('ep'), origenPorDefecto('claro')]).toEqual(['BTS', 'YO SMART', 'virella']);
   });
 });

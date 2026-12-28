@@ -32,7 +32,7 @@ export function VentanaPedido({ onCerrar, onCorreo, excelUrl }: { onCerrar: () =
   const dinero = filas.map(f => {
     const ps = preciosDeModelo(qp.data, f.g);
     const delOrigen = ps.find(p => norm(p.fuente.nombre) === norm(f.l.origen)), p = delOrigen ?? ps[0];
-    const venta = qp.data?.erp.find(a => a.codigo === f.l.codigo)?.importe ?? null;
+    const venta = qp.data?.erp.find(a => a.codigo === f.l.codigo)?.importe || null;
     return { costo: p ? p.item.precio : null, de: p ? p.fuente.nombre : null, otro: !!p && !delOrigen && modulo !== 'claro', venta };
   });
   const conCosto = filas.filter((_, k) => dinero[k].costo != null);

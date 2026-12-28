@@ -108,7 +108,7 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
     try { await api.guardarPedido(x.modulo, x.lineas, x.id); }
     catch (e) {
       aviso('No se pudo guardar el pedido: ' + (e as Error).message, 'error');
-      void qc.invalidateQueries({ queryKey: ['pedido', x.modulo] });   // si se importaron hojas nuevas, el pedido ya es otro (vacío)
+      void qc.invalidateQueries({ queryKey: ['pedido', x.modulo] }); void qc.invalidateQueries({ queryKey: ['pedidoAnterior', x.modulo] });   // si se importaron hojas nuevas, el pedido ya es otro (vacío)
       throw e;
     }
   }, [aviso, qc]);
@@ -155,8 +155,8 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
     const geoMap = new Map(qRutas.data.map(r => [r.a + '-' + r.b, r.geo]));
     const geo = (a: number, b: number) => { const A = an.tiendas[a], B = an.tiendas[b]; if (!A || !B) return null; return geoMap.get(A.id + '-' + B.id) ?? (geoMap.get(B.id + '-' + A.id)?.slice().reverse() ?? null); };
     const modelos = an.modelos.map(g => ({ g, c: calcModelo(ctx, g) })).sort((a, b) => b.c.v - a.c.v);
-    return { modulo, an, ctx, modelos, geo, lineas, setLineas, pedidoId: qPed.data?.id ?? null, aviso, abrirModelo: setSel, setCob, revisados, marcarRevisado };
-  }, [an, qRutas.data, modulo, lineas, setLineas, qPed.data, aviso, revisados, marcarRevisado]);
+    return { modulo, an, ctx, modelos, geo, lineas, setLineas, guardarYa, pedidoId: qPed.data?.id ?? null, aviso, abrirModelo: setSel, setCob, revisados, marcarRevisado };
+  }, [an, qRutas.data, modulo, lineas, setLineas, guardarYa, qPed.data, aviso, revisados, marcarRevisado]);
 
   const excelUrl = estado?.pedidoId ? api.excelUrl(modulo, estado.pedidoId, cob) : null;
   const totalPed = Object.values(lineas).reduce((a, l) => a + l.cantidad, 0);

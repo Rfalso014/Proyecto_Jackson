@@ -269,6 +269,11 @@ app.put('/api/pedidos/actual', async req => {
   return D.guardarLineas(db, modulo(b.modulo), lineas, b.id);
 });
 
+/* El pedido sin enviar que se vació al importar hojas nuevas */
+app.get('/api/pedidos/anterior', async req => ({ pedido: await D.pedidoAnterior(db, modulo((req.query as Record<string, string>).modulo)) }));
+app.post('/api/pedidos/:id/recuperar', async req => D.recuperarPedido(db, modulo((req.query as Record<string, string>).modulo), idDe(req)));
+app.post('/api/pedidos/:id/descartar', async req => { await D.descartarPedido(db, modulo((req.query as Record<string, string>).modulo), idDe(req)); return { ok: true }; });
+
 async function paraPedido(q: Record<string, string>, id: number) {
   const m = modulo(q.modulo), an = await D.analisis(db, m, cobDe(q.cob));
   return { m, an, ctx: await D.contexto(db, an), p: await D.leerPedido(db, id, m) };
@@ -524,13 +529,17 @@ app.post('/api/precios/erp', async req => {
     return r;
   } catch (e) { const x = e as Error & { statusCode?: number }; if (!x.statusCode) x.statusCode = 400; throw x; }
 });
-/* ---- listas de precios por foto ---- */
+/* ---- listas de precios por foto o PDF ---- */
 app.post('/api/precios/foto/leer', async req => {
   const parte = await req.file();
-  if (!parte) throw Object.assign(new Error('Elige la foto de la lista.'), { statusCode: 400 });
+  if (!parte) throw Object.assign(new Error('Elige la foto o el PDF de la lista.'), { statusCode: 400 });
   const buf = await parte.toBuffer();
-  if (parte.file.truncated) throw Object.assign(new Error(`La foto pasa de ${MAX_MB} MB.`), { statusCode: 400 });
+  if (parte.file.truncated) throw Object.assign(new Error(`El archivo pasa de ${MAX_MB} MB.`), { statusCode: 400 });
   return FT.leerFoto(new Uint8Array(buf));
+});
+app.get('/api/precios/foto/:token/pagina/:n', async (req, rep) => {
+  const p = req.params as { token: string; n: string };
+  return rep.header('Content-Type', 'image/jpeg').header('Cache-Control', 'private, max-age=3600').send(FT.pagina(p.token, Number(p.n)));
 });
 app.post('/api/precios/listas', async req => {
   const r = await FT.guardarLista(db, (req.body ?? {}) as Parameters<typeof FT.guardarLista>[1]);
