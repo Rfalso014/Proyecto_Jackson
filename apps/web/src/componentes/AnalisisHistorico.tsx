@@ -1,3 +1,4 @@
+import { indiceCodigos } from '@baldera/core/enlaces';
 import { useContext, useMemo, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fmt } from '@baldera/core/calculo';
@@ -64,7 +65,7 @@ export function AnalisisHistorico({ modulo, cob, registro }: { modulo: Modulo; c
   const tiendas: Tienda[] = an?.tiendas ?? [];
   const normales = tiendas.filter(t => !t.especial && t.zona !== 'Almacén');
   const nombreT = (id: number) => tiendas.find(t => t.id === id)?.corto ?? `Tienda ${id}`;
-  const porCodigo = useMemo(() => new Map((e?.modelos ?? []).flatMap(m => m.g.variantes.map(v => [v.codigo, m.g] as const))), [e?.modelos]);
+  const porCodigo = useMemo(() => new Map([...indiceCodigos((e?.modelos ?? []).map(m => m.g))].map(([c, x]) => [c, x.g] as const)), [e?.modelos]);
 
   /* ---- envíos: una fila por código y tienda ---- */
   const envios = useMemo(() => (qE.data ?? []).flatMap(p => p.lineas.flatMap(l => Object.entries(l.reparto).map(([tid, n]) => ({

@@ -155,9 +155,11 @@ En Ajustes se corrige lo que la app recuerda:
 - columnas del ERP que no se reconocen (asignarlas a una tienda o ignorarlas) y "Volver a procesar la última carga" con los archivos guardados,
 - tiendas activas o inactivas,
 - agrupación de colores (separar un color o unir un modelo a otro),
-- descontinuados y sustitutos.
+- descontinuados, sustitutos y accesorios enlazados.
 
 **Sustitutos** (Equipos propios y Accesorios) se arman desde el detalle del modelo. El grupo se compra mirando el stock de todos juntos, y la necesidad se reparte entre los miembros. Los descontinuados reciben 0.
+
+**Accesorios enlazados** (solo Accesorios): cuando el mismo producto está en el ERP con dos nombres o códigos, ábrelo y toca «Es el mismo que…», busca el otro y elige el **principal**. Desde ese momento es una sola fila en toda la web, con las ventas y la existencia sumadas, y siempre se compra con el código principal (lo que ya tenías en el pedido pasa a él). Los precios que un suplidor dio con cualquiera de los nombres sirven para los dos, y manda tu precio o costo del principal. En «Mover», cada traslado dice el código que esa tienda tiene de verdad («código …»), y así va a Luis. Se guarda por código, así que sigue con cada reporte nuevo. Se quita en la misma ventana o en Ajustes → «Accesorios enlazados», y cada uno vuelve a su fila. Los pedidos ya enviados no cambian. «Borrar datos → Decisiones guardadas» también borra los enlaces.
 
 ### Velocidad
 

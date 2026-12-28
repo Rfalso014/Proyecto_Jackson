@@ -6,7 +6,7 @@ import { useEstado } from '../estado.ts';
 import { Cabecera } from './Resumen.tsx';
 import { Matriz } from './Tiendas.tsx';
 import { CLAVE_ALERTAS, PorVencerLuis, useVencimientosLuis } from './PorVencerLuis.tsx';
-import { ChipEstado } from './ui.tsx';
+import { ChipEstado, CodigoReal } from './ui.tsx';
 
 type Pestana = 'quiebres' | 'vencer' | 'descont';
 
@@ -63,7 +63,7 @@ function Descontinuados({ lista }: { lista: { g: Modelo; moves: Traslado[] }[] }
             <span className="swatch" style={{ background: m.hex }} title={m.color} />
             <span className="font-medium w-40 truncate">{ctx.tiendas[m.de].corto}</span>
             <span className="text-primary font-bold">→ {m.q} →</span>
-            <span className="font-medium w-40 truncate">{ctx.tiendas[m.a].corto}</span><ChipEstado e={m.destino} />
+            <span className="font-medium w-40 truncate">{ctx.tiendas[m.a].corto}</span><ChipEstado e={m.destino} /><CodigoReal m={m} />
             <span className="ml-auto text-xs num opacity-70">{fmtMin(m.min)}</span>
           </li>))}</ul>
       </section>))}</div>

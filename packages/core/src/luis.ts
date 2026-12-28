@@ -1,7 +1,7 @@
 /* Conexión con la web de Luis: lo que se le envía y lo que se recibe (ver docs/api-luis.md).
    Aquí solo hay formatos y validaciones; quien llama a la API es el servidor (apps/server/src/luis.ts). */
-import { titulo } from './colores.ts';
-import type { Traslado } from './calculo.ts';
+import { indiceCodigos } from './enlaces.ts';
+import { nombreTraslado, type Traslado } from './calculo.ts';
 import type { Contexto, Modelo, Modulo, Tienda } from './tipos.ts';
 
 /** Una fila de PUT /sugerencias. desde y hacia van con el nombre exacto del ERP. */
@@ -33,7 +33,7 @@ export function sugerenciasParaLuis(tiendas: Tienda[], movs: { g: Modelo; m: Tra
     desde: tiendas[m.de].erp,
     hacia: tiendas[m.a].erp,
     cantidad: m.q,
-    modelo: `${titulo(g.nombre)} ${m.color}`.trim().slice(0, 200),
+    modelo: `${nombreTraslado(g, m)} ${m.color}`.trim().slice(0, 200),
     ...(m.motivo ? { nota: m.motivo.slice(0, LUIS_MAX_NOTA) } : {}),
   })));
 }
@@ -162,13 +162,13 @@ export function sugerenciasDeAceptados(tiendas: Tienda[], acc: TrasladoAceptado[
 /** Los aceptados de un módulo como traslados de esta app (para la lista, el correo y el Excel). Los de modelos que ya no
  *  están en la carga salen con g = null. */
 export function movsAceptados(ctx: Contexto, modelos: Modelo[], acc: TrasladoAceptado[]): { g: Modelo | null; m: Traslado; x: TrasladoAceptado }[] {
-  const porCodigo = new Map(modelos.flatMap(g => g.variantes.map(v => [v.codigo, { g, v }] as const)));
+  const porCodigo = indiceCodigos(modelos);
   return acc.flatMap(x => {
     const de = ctx.tiendas.findIndex(t => t.id === x.de), a = ctx.tiendas.findIndex(t => t.id === x.a);
     if (de < 0 || a < 0) return [];
     const gv = porCodigo.get(x.codigo), r = ctx.ruta(de, a);
-    return [{ g: gv?.g ?? null, x, m: { codigo: x.codigo, color: gv?.v.color ?? '', hex: gv?.v.hex ?? '#999999', de, a, q: x.cantidad, sugerido: x.cantidad,
-      km: r.km, min: r.min, real: r.real, motivo: x.motivo ?? '', destino: 'ok' } }];
+    return [{ g: gv?.g ?? null, x, m: { codigo: x.codigo, color: gv?.parte?.color ?? gv?.v.color ?? '', hex: gv?.v.hex ?? '#999999', de, a, q: x.cantidad, sugerido: x.cantidad,
+      km: r.km, min: r.min, real: r.real, motivo: x.motivo ?? '', destino: 'ok', ...(gv ? { variante: gv.v.codigo } : {}), ...(gv?.parte ? { nombre: gv.parte.nombre } : {}) } }];
   });
 }
 

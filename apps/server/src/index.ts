@@ -248,6 +248,13 @@ app.put('/api/sustitutos', async req => {
   else if (b.a && b.b) await D.unirSustitutos(db, m, String(b.a), String(b.b));
   return D.gruposSustitutos(db, m);
 });
+/* Accesorios que son el mismo con otro código: { codigos, principal } enlaza (o cambia el principal); { quitar } separa uno */
+app.put('/api/enlaces', async req => {
+  const b = (req.body ?? {}) as { codigos?: unknown; principal?: unknown; quitar?: unknown };
+  if (b.quitar != null) return D.desenlazar(db, codigoDe(b.quitar));
+  if (!Array.isArray(b.codigos) || b.codigos.length > 50) throw malo('Elige los accesorios que quieres enlazar.');
+  return D.enlazar(db, b.codigos.map(codigoDe), codigoDe(b.principal));
+});
 app.put('/api/grupos', async req => {
   const b = req.body as { modulo: string; codigo: string; base: string | null };
   const m = modulo(b.modulo), codigo = codigoDe(b.codigo);
@@ -311,7 +318,7 @@ app.get('/api/traslados/excel', async (req, rep) => {
   }
   const buf = libroTraslados(an, tras);
   // qué equipos se mueven, de dónde y a dónde (para el registro)
-  const movimientos = tras.flatMap(x => x.moves.map(mv => ({ codigo: mv.codigo, nombre: x.g.nombre, color: mv.color, de: ctx.tiendas[mv.de]?.corto ?? '', a: ctx.tiendas[mv.a]?.corto ?? '', q: mv.q, min: Math.round(mv.min) }))).slice(0, 600);
+  const movimientos = tras.flatMap(x => x.moves.map(mv => ({ codigo: mv.codigo, nombre: mv.nombre ?? x.g.nombre, color: mv.color, de: ctx.tiendas[mv.de]?.corto ?? '', a: ctx.tiendas[mv.a]?.corto ?? '', q: mv.q, min: Math.round(mv.min) }))).slice(0, 600);
   await D.registrar(db, 'excel_traslados', m, { unidades: movimientos.reduce((s, x) => s + x.q, 0), movimientos }, req.usuario?.usuario);
   return rep.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     .header('Content-Disposition', `attachment; filename="Traslados_${m}_${new Date().toISOString().slice(0, 10)}.xlsx"`).send(Buffer.from(buf));

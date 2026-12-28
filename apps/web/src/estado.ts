@@ -26,6 +26,8 @@ export interface Estado {
 export const Ctx = createContext<Estado | null>(null);
 export const useEstado = () => { const e = useContext(Ctx); if (!e) throw new Error('sin estado'); return e; };
 
+/** Texto para buscar un modelo: su nombre y los nombres y códigos de sus colores (y de los accesorios enlazados). */
+export const textoModelo = (g: Modelo) => (g.nombre + ' ' + g.variantes.flatMap(v => [v, ...(v.partes ?? [])]).map(v => v.codigo + ' ' + v.nombre).join(' ')).toLowerCase();
 export const totalModelo = (g: Modelo, L: Lineas) => g.variantes.reduce((a, v) => a + (L[v.codigo]?.cantidad || 0), 0);
 export const origenModelo = (g: Modelo, L: Lineas, defecto: string) => g.variantes.map(v => L[v.codigo]?.origen).find(Boolean) || defecto;
 

@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { claveAceptado, claveLuis, movsAceptados, type TrasladoAceptado } from '@baldera/core/luis';
-import { fmt, fmtKm, fmtMin, MOTIVO_ELEGIDO, todosLosTraslados, type Traslado } from '@baldera/core/calculo';
+import { fmt, fmtKm, fmtMin, MOTIVO_ELEGIDO, nombreTraslado, todosLosTraslados, type Traslado } from '@baldera/core/calculo';
 import { titulo } from '@baldera/core/colores';
 import { MODULOS, type Modelo } from '@baldera/core/tipos';
 import { api } from '../api.ts';
-import { useEstado } from '../estado.ts';
+import { textoModelo, useEstado } from '../estado.ts';
 import { Cabecera } from './Resumen.tsx';
 import { BotonLuis, EstadoEnvioLuis, RutaTraslados } from './RutaTraslados.tsx';
 import { SinDestino, useSinDestino } from './SinDestino.tsx';
 import { useHechosLuis } from './TrasladosLuis.tsx';
-import { ChipEstado, Ico } from './ui.tsx';
+import { ChipEstado, CodigoReal, Ico } from './ui.tsx';
 
 const LIMITES: [string, number | null][] = [['Sin límite', null], ['Hasta 30 min', 30], ['Hasta 1 hora', 60], ['Hasta 2 horas', 120]];
 
@@ -47,7 +47,7 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
   // todos los traslados con los filtros; el buscador solo cambia lo que se ve (a Luis se le manda la lista completa)
   const gruposTodos = useMemo(() => todosLosTraslados(ctx, modelos.map(x => x.g), lineas, solo, maxMin ?? Infinity)
     .sort((a, b) => b.moves.reduce((s, m) => s + m.q, 0) - a.moves.reduce((s, m) => s + m.q, 0)), [ctx, modelos, lineas, solo, maxMin]);
-  const grupos = useMemo(() => gruposTodos.filter(x => !busqueda || x.g.nombre.toLowerCase().includes(busqueda.toLowerCase())), [gruposTodos, busqueda]);
+  const grupos = useMemo(() => gruposTodos.filter(x => !busqueda || textoModelo(x.g).includes(busqueda.toLowerCase())), [gruposTodos, busqueda]);
   // lo que en la web de Luis ya está hecho: se ve tachado y no cuenta como pendiente (ni va en la Ruta ni se vuelve a enviar)
   const hechos = useHechosLuis(conLuis && !!qLuis.data?.conectado, an.creado);
   const hechoDe = useCallback((m: Traslado) => {
@@ -93,7 +93,7 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
     catch (e) { aviso('No se pudo guardar: ' + (e as Error).message, 'error'); }
   };
   const aceptar = (g: Modelo, m: Traslado, cantidad: number | null) =>
-    guardarAcc({ codigo: m.codigo, de: ctx.tiendas[m.de].id, a: ctx.tiendas[m.a].id, cantidad, modelo: `${titulo(g.nombre)} ${m.color}`.trim(), motivo: m.motivo || undefined });
+    guardarAcc({ codigo: m.codigo, de: ctx.tiendas[m.de].id, a: ctx.tiendas[m.a].id, cantidad, modelo: `${nombreTraslado(g, m)} ${m.color}`.trim(), motivo: m.motivo || undefined });
 
   /* «Aceptar todos»: los que se ven ahora (filtro y búsqueda), con la cantidad sugerida. */
   const [aceptandoTodos, setAceptandoTodos] = useState(false);
@@ -104,7 +104,7 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
     setAceptandoTodos(true);
     try {
       qc.setQueryData(['aceptados'], await api.aceptarVarios(modulo, porAceptar.map(({ g, m }) => ({ codigo: m.codigo, de: ctx.tiendas[m.de].id, a: ctx.tiendas[m.a].id, cantidad: m.q,
-        modelo: `${titulo(g.nombre)} ${m.color}`.trim(), motivo: m.motivo || undefined }))));
+        modelo: `${nombreTraslado(g, m)} ${m.color}`.trim(), motivo: m.motivo || undefined }))));
       qc.invalidateQueries({ queryKey: ['ruta'] });
       aviso(`Aceptaste ${porAceptar.length} traslados (${u} equipos).`, 'success');
     } catch (e) { aviso('No se pudo aceptar: ' + (e as Error).message, 'error'); }
@@ -137,7 +137,7 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
     let t = `Hola Luis,\n\nTraslados entre tiendas (${MODULOS[modulo]}) del ${hoy}: ${unidadesAcc} unidades en ${movsAcc.length} movimientos.\n`;
     for (const [de, xs] of porOrigenDe(movsAcc)) {
       t += `\nDESDE ${ctx.tiendas[de].corto.toUpperCase()}\n`;
-      for (const { g, m, x } of xs) t += `  • ${g ? `${titulo(g.nombre)} ${m.color}` : x.modelo ?? x.codigo}: ${m.q} → ${ctx.tiendas[m.a].corto} (${fmtMin(m.min)})\n`;
+      for (const { g, m, x } of xs) t += `  • ${g ? `${nombreTraslado(g, m)} ${m.color}` : x.modelo ?? x.codigo}: ${m.q} → ${ctx.tiendas[m.a].corto} (${fmtMin(m.min)})\n`;
     }
     t += `\nEl Excel con el detalle va adjunto.\n\nGracias.`;
     onCorreo({ asunto: `Traslados entre tiendas – ${hoy}`, cuerpo: t }, excel);
@@ -240,7 +240,7 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
                   <span className="swatch" style={{ background: m.hex }} title={m.color} />
                   <span className="font-medium w-36 truncate">{ctx.tiendas[m.de].corto}</span><span className="text-xs opacity-60 w-24">{m.motivo}</span>
                   <span className="text-primary font-bold whitespace-nowrap flex items-center gap-1">→ {campo} →</span>
-                  <span className="font-medium w-36 truncate">{ctx.tiendas[m.a].corto}</span><ChipEstado e={m.destino} />
+                  <span className="font-medium w-36 truncate">{ctx.tiendas[m.a].corto}</span><ChipEstado e={m.destino} /><CodigoReal m={m} />
                   <span className={`ml-auto text-xs num whitespace-nowrap ${m.min > 120 ? 'text-warning font-semibold' : 'opacity-70'}`}>{fmtMin(m.min)} · {fmtKm(m.km)}{m.min > 120 ? ' · lejos' : ''}</span>
                   {boton}
                 </li>)}</ConAceptar>); })}</ul>
@@ -253,7 +253,7 @@ export function Traslados({ busqueda, onCorreo }: { busqueda: string; onCorreo: 
               <ul className="px-4">{xs.map(({ g, m }, k) => (
                 <ConAceptar key={k} sugerido={m.q} acc={aceptadoDe(m)} onGuardar={q => aceptar(g, m, q)}>{(campo, boton, si) => (
                 <li className={`flex items-center gap-2 py-2 border-b border-base-300/60 last:border-0 text-sm ${si ? 'bg-success/5' : ''}`}>
-                  <span className="swatch" style={{ background: m.hex }} /><button className="truncate hover:text-primary text-left" onClick={() => abrirModelo(g.id)}>{titulo(g.nombre)} {m.color}</button>
+                  <span className="swatch" style={{ background: m.hex }} /><button className="truncate hover:text-primary text-left" onClick={() => abrirModelo(g.id)}>{nombreTraslado(g, m)} {m.color}</button>
                   <span className="text-primary font-bold ml-auto whitespace-nowrap flex items-center gap-1">{campo} →</span><span className="w-28 truncate">{ctx.tiendas[m.a].corto}</span><span className="text-xs opacity-60 num w-16 text-right">{fmtMin(m.min)}</span>
                   {boton}
                 </li>)}</ConAceptar>))}</ul>

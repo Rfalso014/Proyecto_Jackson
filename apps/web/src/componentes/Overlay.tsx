@@ -1,15 +1,15 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { calcModelo, claveTraslado, fmt, fmtKm, fmtMin, repartoAutoMotivos, sugColores, trasladosModelo, type Traslado } from '@baldera/core/calculo';
-import { titulo } from '@baldera/core/colores';
+import { claveModelo, titulo } from '@baldera/core/colores';
 import { ALMACENES_CLARO, origenPorDefecto } from '@baldera/core/pedido-ui';
-import { MODULOS, type Analisis, type Modelo, type Tienda } from '@baldera/core/tipos';
+import { MODULOS, type Analisis, type Modelo, type Tienda, type Variante } from '@baldera/core/tipos';
 import { api } from '../api.ts';
 import { useCostosClaro } from '../costos.ts';
-import { conDisponible, conEnvio, conOrigenVariante, conTotal, conVariante, faltaClaro, origenModelo, repartoDe, sinRepartoManual, totalModelo, useEstado } from '../estado.ts';
+import { conDisponible, conEnvio, conOrigenVariante, conTotal, conVariante, faltaClaro, origenModelo, repartoDe, sinRepartoManual, textoModelo, totalModelo, useEstado } from '../estado.ts';
 import { SelectorOrigen } from './Compra.tsx';
 import { comparacionDeModelo, rd } from './Precios.tsx';
-import { Ayuda, BadgePrio, ChipEstado, Ico } from './ui.tsx';
+import { Ayuda, BadgePrio, ChipEstado, CodigoReal, Ico } from './ui.tsx';
 import { useVencimientosLuis } from './PorVencerLuis.tsx';
 
 // el mapa (MapLibre) se descarga la primera vez que se abre un traslado, no al abrir la web
@@ -18,6 +18,8 @@ const MapaRuta = lazy(() => import('./MapaRuta.tsx').then(m => ({ default: m.Map
 /* Detalle del modelo (diseño del boceto 4):
    arriba siempre "Comprar"; abajo dos secciones: "Repartir por tiendas" y "Sugerencias de traslado". */
 type Seccion = 'repartir' | 'sugerencias';
+/** El color (código) de la web al que pertenece un traslado: con accesorios enlazados, el principal. */
+const varDe = (m: Traslado) => m.variante ?? m.codigo;
 const colorTiempo = (m: number) => m > 120 ? '#F59E0B' : m > 45 ? '#FB644B' : '#16A34A';
 const diasInv = (v: number, e: number, dias: number) => v ? String(Math.round(e / (v / dias))) : '—';
 
@@ -92,6 +94,7 @@ function Cabecera({ g, onCerrar }: { g: Modelo; onCerrar: () => void }) {
         </div>
         <div className="ml-auto flex items-center gap-2 flex-wrap">
           <BadgePrio p={cg.prioridad} />
+          {modulo === 'acc' && <Enlazados g={g} />}
           {modulo !== 'claro' && <Sustitutos g={g} />}
           <label className="flex items-center gap-1.5 text-xs" title={t ? '' : 'Escribe cuántas compras para elegirlo'}>
             <span className="opacity-70 font-semibold">{modulo === 'claro' ? 'Almacén (todos los colores)' : 'Suplidor'}</span>
@@ -206,7 +209,7 @@ function SeccionRepartir({ g }: { g: Modelo }) {
   const tqAll = filas.reduce((a, x) => a + repTodos.reduce((s, rr) => s + (rr[x.i] || 0), 0), 0);
   // traslados de este color (los de «Sugerencias de traslado»): a cada tienda le dice de dónde le llega o a dónde sale
   const movs = useMemo(() => trasladosModelo(ctx, g).filter(m => m.q > 0), [ctx, g]);
-  const movsColor = movs.filter(m => m.codigo === v.codigo);
+  const movsColor = movs.filter(m => varDe(m) === v.codigo);
 
   return (<>
     <div className="flex items-center gap-3 flex-wrap">
@@ -305,10 +308,10 @@ function SeccionSugerencias({ g, movs }: { g: Modelo; movs: Traslado[] }) {
   if (!movs.length) return <div className="py-16 text-center opacity-70"><div className="text-lg font-bold">No hay traslados sugeridos para este modelo</div><div className="text-sm">Ninguna tienda en quiebre tiene de dónde recibir.</div></div>;
   const m = movs[sel] ?? movs[0], total = movs.reduce((s, x) => s + x.q, 0), cambiadas = movs.filter(x => x.q !== x.sugerido);
   const multi = g.variantes.length > 1;
-  const sale = (codigo: string, i: number) => movs.reduce((a, x) => a + (x.codigo === codigo && x.de === i ? x.q : 0), 0);
-  const llega = (codigo: string, i: number) => movs.reduce((a, x) => a + (x.codigo === codigo && x.a === i ? x.q : 0), 0);
+  const sale = (codigo: string, i: number) => movs.reduce((a, x) => a + (varDe(x) === codigo && x.de === i ? x.q : 0), 0);
+  const llega = (codigo: string, i: number) => movs.reduce((a, x) => a + (varDe(x) === codigo && x.a === i ? x.q : 0), 0);
   const tienda = (codigo: string, i: number) => { const t = porColor.get(codigo)![i]; return { ...t, queda: t.e - sale(codigo, i) + llega(codigo, i) }; };
-  const otros = (x: Traslado, i: number) => movs.filter(y => y !== x && y.codigo === x.codigo && (y.de === i || y.a === i) && y.q > 0).length;
+  const otros = (x: Traslado, i: number) => movs.filter(y => y !== x && varDe(y) === varDe(x) && (y.de === i || y.a === i) && y.q > 0).length;
 
   return (
     <div className="space-y-6">
@@ -324,27 +327,27 @@ function SeccionSugerencias({ g, movs }: { g: Modelo; movs: Traslado[] }) {
               className={`rounded-box border bg-base-100 p-3 cursor-pointer transition-colors duration-150 ${k === sel ? 'border-primary ring-1 ring-primary' : 'border-base-300 hover:border-base-content/30'} ${x.q ? '' : 'opacity-60'}`}>
               <div className="flex items-center gap-2 text-xs opacity-80 mb-2">
                 <span className="swatch" style={{ background: x.hex }} title={x.color} />
-                <span>{multi ? `${x.color} · ` : ''}sale porque {x.motivo === 'exceso' ? 'le sobra' : 'es ' + x.motivo}</span>
+                <span>{multi ? `${x.color} · ` : ''}sale porque {x.motivo === 'exceso' ? 'le sobra' : 'es ' + x.motivo}</span><CodigoReal m={x} />
                 <span className="ml-auto num font-semibold" style={{ color: colorTiempo(x.min) }}>{fmtMin(x.min)} · {fmtKm(x.km)}{!x.real && ' (aprox.)'}</span>
               </div>
               <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-2.5 items-stretch">
-                <LadoTraslado rol="sale" t={tienda(x.codigo, x.de)} dias={ctx.dias} otros={otros(x, x.de)} />
+                <LadoTraslado rol="sale" t={tienda(varDe(x), x.de)} dias={ctx.dias} otros={otros(x, x.de)} />
                 <div className="flex flex-col items-center justify-center gap-1 min-w-28" onClick={e => e.stopPropagation()}>
                   <span className="text-[10px] uppercase tracking-wider font-bold opacity-60">Envía</span>
                   <Contador valor={x.q} etiqueta={`Cantidad de ${ctx.tiendas[x.de].corto} a ${ctx.tiendas[x.a].corto}`} onCambio={n => { setSel(k); cambiar(x, n); }} />
                   <span className="text-primary text-xl leading-none" aria-hidden="true">⟶</span>
                   <span className="text-[10px] opacity-60">{x.q !== x.sugerido ? `sugerido ${x.sugerido}` : 'unidades'}</span>
                 </div>
-                <LadoTraslado rol="llega" t={tienda(x.codigo, x.a)} dias={ctx.dias} otros={otros(x, x.a)} />
+                <LadoTraslado rol="llega" t={tienda(varDe(x), x.a)} dias={ctx.dias} otros={otros(x, x.a)} />
               </div>
             </li>))}</ul>
         </div>
         <div className="self-start sticky top-0">
-          <TarjetaDireccion de={m.de} a={m.a} km={m.km} q={m.q} tieneDe={tienda(m.codigo, m.de)} tieneA={tienda(m.codigo, m.a)} />
+          <TarjetaDireccion de={m.de} a={m.a} km={m.km} q={m.q} tieneDe={tienda(varDe(m), m.de)} tieneA={tienda(varDe(m), m.a)} />
           <div className="text-[11px] opacity-60 mt-2">Ruta por carretera. En la lista, el tiempo va en verde (menos de 45 min), naranja (hasta 2 h) o amarillo (más de 2 h).</div>
         </div>
       </div>
-      <ComoQuedan g={g} codigo={m.codigo} color={m.color} multi={multi} filas={porColor.get(m.codigo)!} sale={i => sale(m.codigo, i)} llega={i => llega(m.codigo, i)} />
+      <ComoQuedan g={g} codigo={varDe(m)} color={m.color} multi={multi} filas={porColor.get(varDe(m))!} sale={i => sale(varDe(m), i)} llega={i => llega(varDe(m), i)} />
     </div>
   );
 }
@@ -418,6 +421,72 @@ function TarjetaDireccion({ de, a, km, q, tieneDe, tieneA }: { de: number; a: nu
       <div className="flex items-baseline gap-2 border-t border-base-300 pt-3"><span className="text-[11px] opacity-60">Unidades</span><span className="text-2xl font-extrabold text-primary num">{q}</span></div>
       <Suspense fallback={<div className="h-60 rounded-field border border-base-300 grid place-items-center"><span className="loading loading-spinner" /></div>}><MapaRuta de={de} a={a} km={km} /></Suspense>
       {link && <a className="btn btn-sm btn-ghost border border-base-300 w-full" href={link} target="_blank" rel="noopener noreferrer">Ver ruta en Google Maps ↗</a>}
+    </div>
+  );
+}
+
+/* Accesorios que son el mismo producto con otro código: se enlazan aquí, se elige el principal (el que sale en el pedido)
+   y desde ese momento son una sola fila. Queda guardado por código hasta que se quita. */
+function Enlazados({ g }: { g: Modelo }) {
+  const { modelos, aviso, guardarYa, abrirModelo } = useEstado();
+  const qc = useQueryClient();
+  const [abierto, setAbierto] = useState(false), [buscar, setBuscar] = useState(''), [ocupado, setOcupado] = useState(false);
+  const [color, setColor] = useState<string | null>(null);   // solo si el modelo tiene varios colores: cuál se enlaza
+  const [otro, setOtro] = useState<{ g: Modelo; v: Variante } | null>(null), [principal, setPrincipal] = useState('');
+  const yo = g.variantes.find(v => v.codigo === color) ?? g.variantes.find(v => v.partes) ?? g.variantes[0];
+  const suma = (s: [number, number][]) => { const v = s.reduce((a, x) => a + x[0], 0), e = s.reduce((a, x) => a + x[1], 0); return `vendió ${fmt(v)} · tiene ${fmt(e)}`; };
+  const vendio = (v: Variante) => v.s.reduce((a, x) => a + x[0], 0);
+  const palabras = buscar.toLowerCase().split(/\s+/).filter(Boolean);
+  const opciones = buscar.trim().length < 2 ? [] : modelos.filter(x => x.g.id !== g.id && palabras.every(p => textoModelo(x.g).includes(p))).flatMap(x => x.g.variantes.map(v => ({ g: x.g, v }))).slice(0, 12);
+  const cerrar = () => { setAbierto(false); setOtro(null); setBuscar(''); };
+  const hacer = async (f: () => Promise<unknown>, listo: string, idFinal: string) => {
+    setOcupado(true);
+    try {
+      await guardarYa().catch(() => null);   // lo que estabas escribiendo en el pedido se guarda antes
+      await f();
+      setOtro(null); setBuscar(''); abrirModelo(idFinal);
+      await Promise.all([['analisis'], ['precios'], ['ajustes'], ['ruta'], ['pedidoAnterior'], ['quiebres']].map(queryKey => qc.invalidateQueries({ queryKey })));
+      aviso(listo, 'success');
+    } catch (e) { aviso((e as Error).message, 'error'); }
+    finally { setOcupado(false); }
+  };
+  const elegir = (x: { g: Modelo; v: Variante }) => { setOtro(x); setPrincipal(vendio(x.v) > vendio(yo) ? x.v.codigo : yo.codigo); };
+  const idDe = (codigo: string) => otro && codigo === otro.v.codigo ? otro.g.id : g.id;
+  const n = g.variantes.reduce((a, v) => a + (v.partes ? v.partes.length - 1 : 0), 0);
+  return (
+    <div className="relative">
+      <button className={`btn btn-sm gap-1 ${n ? 'btn-success btn-outline' : 'btn-ghost border border-base-300'}`} onClick={() => abierto ? cerrar() : setAbierto(true)} aria-expanded={abierto}
+        title="Enlazar accesorios que son el mismo producto con otro nombre o código">
+        <Ico n="link" className="w-3.5 h-3.5" />{n ? 'Enlazado' : 'Es el mismo que…'}{n > 0 && <span className="badge badge-xs badge-success">{n + 1}</span>}</button>
+      {abierto && <div className="absolute right-0 top-full mt-2 w-[28rem] max-w-[90vw] z-30 bg-base-100 rounded-box border border-base-300 shadow-2xl p-4 editable space-y-3">
+        <div className="flex items-start gap-2"><div><b>El mismo accesorio con otro nombre</b>
+          <div className="text-xs opacity-70">Enlazados son uno solo: se suman las ventas y lo que tiene cada tienda. Queda guardado hasta que lo quites.</div></div>
+          <button className="btn btn-ghost btn-xs btn-circle ml-auto" onClick={cerrar} aria-label="Cerrar"><Ico n="x" className="w-3.5 h-3.5" /></button></div>
+        {g.variantes.filter(v => v.partes).map(v => <ul key={v.codigo} className="rounded-field border border-base-300 divide-y divide-base-300">{v.partes!.map(p => (
+          <li key={p.codigo} className="flex items-center gap-2 px-3 py-2">
+            <div className="min-w-0 flex-1"><div className="text-sm font-medium">{titulo(p.nombre)}</div><div className="text-[11px] opacity-70 num">{p.codigo} · {suma(p.s)}</div></div>
+            {p.codigo === v.codigo ? <span className="badge badge-success badge-sm" title="Con este código sale en el pedido">principal</span> : <>
+              <button className="btn btn-ghost btn-xs" disabled={ocupado} onClick={() => hacer(() => api.enlazar([v.codigo], p.codigo), `El principal ahora es ${titulo(p.nombre)}`, claveModelo(p.nombre))}>Hacer principal</button>
+              <button className="btn btn-ghost btn-xs text-error" disabled={ocupado} onClick={() => hacer(() => api.desenlazar(p.codigo), `${titulo(p.nombre)} vuelve a su propia fila`, g.id)}>Quitar enlace</button></>}
+          </li>))}</ul>)}
+        {otro ? <div className="space-y-2">
+          <div className="text-sm font-semibold">¿Con cuál se compra?</div>
+          {[{ v: yo }, { v: otro.v }].map(({ v }) => <label key={v.codigo} className={`flex items-center gap-3 rounded-field border px-3 py-2 cursor-pointer ${principal === v.codigo ? 'border-primary bg-primary/10' : 'border-base-300'}`}>
+            <input type="radio" name="principal" className="radio radio-sm radio-primary" checked={principal === v.codigo} onChange={() => setPrincipal(v.codigo)} />
+            <span className="min-w-0"><span className="block text-sm font-medium">{titulo(v.nombre)}</span><span className="block text-[11px] opacity-70 num">{v.codigo} · {suma(v.s)}</span></span></label>)}
+          <div className="text-xs opacity-70">Es el nombre que verás y el código que sale en el pedido.</div>
+          <div className="flex justify-end gap-2"><button className="btn btn-ghost btn-sm" disabled={ocupado} onClick={() => setOtro(null)}>Volver</button>
+            <button className="btn btn-primary btn-sm" disabled={ocupado} onClick={() => hacer(() => api.enlazar([yo.codigo, otro.v.codigo], principal), 'Enlazados: ahora cuentan como uno solo', idDe(principal))}>
+              {ocupado && <span className="loading loading-spinner loading-xs" />}Enlazar</button></div>
+        </div> : <div className="space-y-2">
+          {g.variantes.length > 1 && <label className="flex items-center gap-2 text-xs">Color que se enlaza
+            <select className="select select-xs flex-1" value={yo.codigo} onChange={e => setColor(e.target.value)}>{g.variantes.map(v => <option key={v.codigo} value={v.codigo}>{v.color} ({v.codigo})</option>)}</select></label>}
+          <input type="search" className="input input-sm w-full" autoFocus placeholder={n ? 'Enlazar otro más: nombre o código…' : 'Buscar el otro: nombre o código…'} aria-label="Buscar el accesorio que es el mismo" value={buscar} onChange={e => setBuscar(e.target.value)} />
+          {opciones.length > 0 && <ul className="rounded-field border border-base-300 max-h-64 overflow-auto">{opciones.map(x => <li key={x.v.codigo}>
+            <button className="w-full text-left px-3 py-2 hover:bg-base-200" onClick={() => elegir(x)}><span className="block text-sm">{titulo(x.v.nombre)}</span><span className="block text-[11px] opacity-70 num">{x.v.codigo} · {suma(x.v.s)}</span></button></li>)}</ul>}
+          {buscar.trim().length >= 2 && !opciones.length && <div className="text-xs opacity-70">Ninguno con ese nombre o código en el último reporte.</div>}
+        </div>}
+      </div>}
     </div>
   );
 }

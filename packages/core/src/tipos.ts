@@ -24,8 +24,13 @@ export interface Variante {
   nombre: string;
   color: string;
   hex: string;
-  s: VS[];
+  s: VS[];                // con enlazados: la suma de todos
+  /** Accesorios enlazados: cada código con lo suyo, el principal primero. Ausente = no está enlazado. */
+  partes?: ParteEnlazada[];
 }
+export interface ParteEnlazada { codigo: string; nombre: string; color: string; hex: string; s: VS[] }
+/** Dos accesorios que son el mismo: `codigo` cuenta como `principal`, que es el que se compra. */
+export interface Enlace { codigo: string; principal: string }
 
 export interface Modelo {
   id: string;             // base normalizada (o grupo manual)
@@ -46,6 +51,8 @@ export interface Analisis {
   modelos: Modelo[];
   vendidosSinExistencia: string[];   // códigos
   sustitutos: string[][];            // grupos de modelos (ids) que se compran como uno solo (EP y Accesorios)
+  /** accesorios enlazados a mano (solo en Accesorios) */
+  enlaces?: Enlace[];
   /** cantidades de traslado cambiadas a mano para esta carga (ids de tienda) */
   traslados?: CantidadTraslado[];
   /** parados de esta carga: desde cuándo no venden (mirando las cargas anteriores) */

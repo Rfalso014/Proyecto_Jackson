@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { fmt, fmtMin, trasladosModelo } from '@baldera/core/calculo';
+import { fmt, fmtMin, nombreTraslado, trasladosModelo } from '@baldera/core/calculo';
 import { titulo } from '@baldera/core/colores';
 import { origenTexto, proximaQuincena } from '@baldera/core/pedido-ui';
 import { MODULOS, type Modulo } from '@baldera/core/tipos';
@@ -56,8 +56,8 @@ export function VentanaPedido({ onCerrar, onCorreo, excelUrl }: { onCerrar: () =
   }
   // traslados entre tiendas (no se compran: se mueven) de los modelos del pedido y de los que les cambiaste un traslado
   const tocados = new Set((an.traslados ?? []).map(x => x.codigo));
-  const movs = modelos.filter(m => m.g.variantes.some(v => lineas[v.codigo] || tocados.has(v.codigo)))
-    .flatMap(m => trasladosModelo(ctx, m.g).filter(x => x.q > 0).map(x => ({ ...x, nombre: titulo(m.g.nombre), gid: m.g.id })));
+  const movs = modelos.filter(m => m.g.variantes.some(v => lineas[v.codigo] || tocados.has(v.codigo) || v.partes?.some(p => tocados.has(p.codigo))))
+    .flatMap(m => trasladosModelo(ctx, m.g).filter(x => x.q > 0).map(x => ({ ...x, nombre: nombreTraslado(m.g, x), gid: m.g.id })));
   const totalMovs = movs.reduce((a, x) => a + x.q, 0);
   const tiendasOrden = [...porTienda.entries()].sort((a, b) => a[0] - b[0]);
   // traslados ordenados por la tienda de donde salen (así se arma lo que sale de cada una)

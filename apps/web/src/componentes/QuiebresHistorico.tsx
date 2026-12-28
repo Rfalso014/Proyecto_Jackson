@@ -1,3 +1,4 @@
+import { indiceCodigos } from '@baldera/core/enlaces';
 import { useContext, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { titulo } from '@baldera/core/colores';
@@ -15,7 +16,7 @@ export function QuiebresHistorico({ modulo }: { modulo: Modulo }) {
   const q = useQuery({ queryKey: ['quiebres', modulo], queryFn: () => api.quiebres(modulo) });
   const datos = useMemo(() => q.data ?? [], [q.data]);
   const tiendas = useMemo(() => e?.an.tiendas ?? [], [e?.an.tiendas]);
-  const porCodigo = useMemo(() => new Map((e?.modelos ?? []).flatMap(m => m.g.variantes.map(v => [v.codigo, m.g] as const))), [e?.modelos]);
+  const porCodigo = useMemo(() => new Map([...indiceCodigos((e?.modelos ?? []).map(m => m.g))].map(([c, x]) => [c, x.g] as const)), [e?.modelos]);
 
   const modelos = useMemo(() => {
     const m = new Map<string, { nombre: string; id: string; cargas: number; tiendas: number }>();

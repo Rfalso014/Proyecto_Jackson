@@ -1,4 +1,4 @@
-import type { Analisis, CantidadTraslado, DecisionParado, LineaPedido, Modulo, Pedido } from '@baldera/core/tipos';
+import type { Analisis, CantidadTraslado, DecisionParado, Enlace, LineaPedido, Modulo, Pedido } from '@baldera/core/tipos';
 import type { RutaGuardada } from '@baldera/core/calculo';
 import type { AvisoLuis, DevolucionClaro, ItemRuta, MoverLuis, RespuestaSugerencias, SugerenciaLuis, TrasladoAceptado, TrasladoLuis, VencimientoLuis, VencimientosLuis } from '@baldera/core/luis';
 
@@ -48,7 +48,7 @@ export interface EstadoWa { estado: 'apagado' | 'iniciando' | 'qr' | 'conectado'
 export interface FotoWa { id: number; numero: string; quien: string; fuenteId: number | null; suplidor: string | null; fecha: string; texto: string; estado: 'nueva' | 'leida' | 'descartada'; listaId: number | null; yaLeida: string | null; pdf: boolean }
 export interface FuentePrecio { id: number; nombre: string; url: string; grupo: GrupoPrecio; activo: boolean; estado: 'ok' | 'vacia' | 'js' | 'pdf' | 'foto' | 'login' | 'error' | null; detalle: string | null; leida: string | null; tipo: 'enlace' | 'foto'; vigencia?: string | null; listaId?: number | null }
 export interface ItemPrecio { id: number; fuente: number; nombre: string; precio: number; anterior: number | null; visto: string; modulo: string | null; modeloId: string | null; vinculo: 'pendiente' | 'confirmado' | 'ignorado'; codigo: string | null }
-export interface ArticuloErp { codigo: string; descripcion: string; base: string; importe: number; marca: string; tipo: string; red: string; costo: number | null }
+export interface ArticuloErp { codigo: string; descripcion: string; base: string; importe: number; marca: string; tipo: string; red: string; costo: number | null; /** su nombre en la lista, si está enlazado a otro accesorio */ enlazado?: string }
 export interface FilaLeida { marca: string; modelo: string; precio: number | null; dudoso: boolean; motivo: string; columna: number; caja: [number, number, number, number]; codigo?: string; nota?: string; agotado?: boolean; pagina?: number }
 export interface LecturaFoto { token: string; proveedor: string; vigencia: string; filas: FilaLeida[]; ancho: number; alto: number; segundos: number; paginas?: { ancho: number; alto: number }[] }
 export interface ResumenListaFoto { id: number; vigencia: string | null; creado: string; filas: number; precios: number }
@@ -163,6 +163,9 @@ export const api = {
   columna: (nombre: string, destino: { tiendaId: number } | 'ignorar' | 'quitar') => pedir('/api/columnas', { method: 'PUT', body: JSON.stringify(typeof destino === 'string' ? { nombre, accion: destino } : { nombre, tiendaId: destino.tiendaId }) }),
   reprocesar: (id: number) => pedir<{ id: number; resumen: ResumenCarga }>(`/api/cargas/${id}/reprocesar`, { method: 'POST', body: '{}' }),
   sustitutos: (m: Modulo, cambio: { a: string; b: string } | { quitar: string }) => pedir<string[][]>('/api/sustitutos', { method: 'PUT', body: JSON.stringify({ modulo: m, ...cambio }) }),
+  /** accesorios que son el mismo con otro código */
+  enlazar: (codigos: string[], principal: string) => pedir<Enlace[]>('/api/enlaces', { method: 'PUT', body: JSON.stringify({ codigos, principal }) }),
+  desenlazar: (codigo: string) => pedir<Enlace[]>('/api/enlaces', { method: 'PUT', body: JSON.stringify({ quitar: codigo }) }),
   grupo: (m: Modulo, codigo: string, base: string | null) => pedir('/api/grupos', { method: 'PUT', body: JSON.stringify({ modulo: m, codigo, base }) }),
   cantidadTraslado: (m: Modulo, cargaId: number, c: { codigo: string; de: number; a: number; cantidad: number | null }) => pedir<CantidadTraslado[]>('/api/traslados/cantidad', { method: 'PUT', body: JSON.stringify({ modulo: m, cargaId, ...c }) }),
   revisado: (m: Modulo, modeloId: string, valor: boolean) => pedir<string[]>('/api/pedidos/actual/revisado', { method: 'PUT', body: JSON.stringify({ modulo: m, modeloId, valor }) }),

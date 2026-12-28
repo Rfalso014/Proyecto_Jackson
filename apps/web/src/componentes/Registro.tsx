@@ -232,6 +232,8 @@ function describir(ev: EventoRegistro, D: DatosRegistro, cob: number): Linea {
     case 'precios_revisados': return base('Revisaste de nuevo las páginas de los suplidores', `${d.bien ?? 0} de ${d.leidos ?? 0} leídas · ${cambiosTxt(d.cambios)}`);
     case 'precios_renovados': return base('Empezaste una comparativa de precios nueva', d.fotos ? 'Se quitaron los precios viejos y las listas por foto.' : 'Se quitaron los precios viejos de las páginas.');
     case 'precios_aceptar_todos': return base(`Aceptaste ${d.n ?? ''} producto(s) en «Por revisar»`);
+    case 'accesorios_enlazados': return base('Enlazaste accesorios que son el mismo', `${(d.codigos ?? []).join(', ')} cuenta como ${d.principal ?? ''}`);
+    case 'accesorio_desenlazado': return base('Quitaste un enlace entre accesorios', `${d.codigo ?? ''} ya no cuenta como ${d.principal ?? ''}`);
     case 'tienda': return base(d.activa === false ? 'Marcaste una tienda como cerrada' : 'Cambiaste una tienda', D.tiendas[d.id] ?? '');
     case 'columna': return base('Uniste una columna del ERP a una tienda', d.columna ?? '');
     case 'datos_borrados': return base('Borraste datos', (d.partes ?? []).join(', '));

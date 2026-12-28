@@ -3,8 +3,9 @@
    Los demás suplidores (grupo "otros") se ven en Equipos propios y Accesorios. */
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
-import { esPaginaJs, extraerPrecios, extraerPreciosJson, huellaNombre, leerListaErp, type Modulo, type PrecioLeido } from '@baldera/core';
+import { esPaginaJs, extraerPrecios, extraerPreciosJson, huellaNombre, leerListaErp, mapaEnlaces, type Modulo, type PrecioLeido } from '@baldera/core';
 import type { Db } from './db.ts';
+import { listarEnlaces } from './datos.ts';
 import { leerConNavegador } from './navegador.ts';
 
 export type Grupo = 'claro' | 'otros';
@@ -109,6 +110,18 @@ export async function leerPagina(u: string): Promise<{ estado: EstadoLectura; de
 export interface Fuente { id: number; nombre: string; url: string; grupo: Grupo; activo: boolean; estado: EstadoLectura | null; detalle: string | null; leida: string | null; tipo: 'enlace' | 'foto'; vigencia?: string | null; listaId?: number | null }
 export interface ItemPrecio { id: number; fuente: number; nombre: string; precio: number; anterior: number | null; visto: string; modulo: string | null; modeloId: string | null; vinculo: 'pendiente' | 'confirmado' | 'ignorado'; codigo: string | null }
 
+/** Accesorios enlazados: en la comparativa son un solo equipo (el del principal). Los precios de los suplidores que estaban
+ *  unidos al otro nombre también cuentan. Solo cambia lo que se devuelve: al quitar el enlace todo vuelve a estar como antes. */
+function unirEnlazadosEnLista(erp: { codigo: string; base: string; enlazado?: string }[], items: { modeloId: string | null }[], memoria: { modeloId: string | null }[], enlaces: Map<string, string>) {
+  if (!enlaces.size) return;
+  const baseDe = new Map(erp.map(a => [a.codigo, a.base])), nuevas = new Map<string, string>();   // principal → su equipo en la lista
+  for (const a of erp) { const p = enlaces.get(a.codigo); if (p && !nuevas.has(p)) nuevas.set(p, baseDe.get(p) ?? a.base); }
+  const cambio = new Map<string, string>();
+  for (const a of erp) { const p = enlaces.get(a.codigo); if (!p) continue; const b = nuevas.get(p)!; if (b !== a.base) cambio.set(a.base, b); a.enlazado = a.base; a.base = b; }
+  for (const a of erp) if (!enlaces.has(a.codigo)) cambio.delete(a.base);   // otro artículo sin enlazar sigue con ese nombre
+  for (const x of [...items, ...memoria]) if (x.modeloId && cambio.has(x.modeloId)) x.modeloId = cambio.get(x.modeloId)!;
+}
+
 /** Enlaces del grupo del módulo y sus productos: los pendientes de vincular y los vinculados a este módulo. */
 export async function listar(db: Db, modulo: Modulo) {
   const grupo = grupoDe(modulo);
@@ -121,11 +134,12 @@ export async function listar(db: Db, modulo: Modulo) {
     from precio_items i join precio_fuentes f on f.id = i.fuente_id
     where f.grupo = $1 and (i.vinculo = 'pendiente' or i.modulo = $2) order by i.nombre`, [grupo, modulo]);
   const [lista] = await db.q<{ nombre: string; creado: string; resumen: unknown }>('select nombre, creado, resumen from erp_listas where colocada order by creado desc limit 1');
-  const erp = await db.q<{ codigo: string; descripcion: string; base: string; importe: number; marca: string; tipo: string; red: string; costo: number | null }>(
+  const erp = await db.q<{ codigo: string; descripcion: string; base: string; importe: number; marca: string; tipo: string; red: string; costo: number | null; enlazado?: string }>(
     `select p.codigo, p.descripcion, p.base, p.importe::float8 as importe, p.marca, p.tipo, p.red, c.costo::float8 as costo
      from erp_precios p left join erp_costos c on c.modulo = p.modulo and c.codigo = p.codigo where p.modulo = $1 order by p.base, p.codigo`, [modulo]);
   const memoria = await db.q<{ huella: string; modeloId: string | null; vinculo: 'confirmado' | 'ignorado'; ejemplo: string; creado: string }>(
     'select huella, modelo_id as "modeloId", vinculo, ejemplo, creado from precio_memoria where modulo = $1 order by creado desc', [modulo]);
+  if (modulo === 'acc') unirEnlazadosEnLista(erp, items, memoria, mapaEnlaces(await listarEnlaces(db, modulo)));
   // contra qué se comparan los suplidores: en Accesorios, tu costo (si la lista cargada ya lo trae); en lo demás, tu precio
   const contra: 'costo' | 'precio' = modulo === 'acc' && erp.some(a => a.costo != null) ? 'costo' : 'precio';
   return { grupo, modulo, contra, fuentes, items, lista: lista ?? null, erp, memoria };

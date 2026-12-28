@@ -137,7 +137,13 @@ export function sobraTienda(ctx: Contexto, i: number, v0: number, e: number): { 
 
 
 /** q = cantidad a mover (la elegida a mano si la hay); sugerido = la que propone el cálculo */
-export interface Traslado { codigo: string; color: string; hex: string; de: number; a: number; q: number; sugerido: number; km: number; min: number; real: boolean; motivo: string; destino: Estado }
+export interface Traslado { codigo: string; color: string; hex: string; de: number; a: number; q: number; sugerido: number; km: number; min: number; real: boolean; motivo: string; destino: Estado;
+  /** código con el que sale en la web (el principal, si `codigo` es de un accesorio enlazado) */
+  variante?: string;
+  /** nombre en el ERP de lo que se mueve, si es un enlazado que no es el principal */
+  nombre?: string }
+/** Nombre de lo que se mueve: el del modelo o, si la tienda lo tiene con el código enlazado, el de ese código. */
+export const nombreTraslado = (g: { nombre: string }, m: { nombre?: string }) => titulo(m.nombre ?? g.nombre);
 
 /** Clave de un traslado para guardar su cantidad: código + id de tienda que envía + id de tienda que recibe. */
 export const claveTraslado = (codigo: string, deId: number, aId: number) => `${codigo}|${deId}|${aId}`;
@@ -162,9 +168,18 @@ export function trasladosModelo(ctx: Contexto, g: Modelo): Traslado[] {
   const moves: Traslado[] = [];
   const al = ctx.tiendas.findIndex(t => t.zona === 'Almacén' && t.lat != null);
   for (const x of g.variantes) {
+    // enlazados: cada traslado dice el código que esa tienda tiene de verdad; primero sale el que no es el principal
+    const partes = [...(x.partes ?? [])].sort((a, b) => Number(a.codigo === x.codigo) - Number(b.codigo === x.codigo)).map(p => ({ ...p, quedan: p.s.map(([, e]) => Math.max(0, e)) }));
     const empuja = (de: number, a: number, q: number, motivo: string, destino: Estado) => {
-      const rt = ctx.ruta(de, a), aMano = ctx.cantTraslado?.get(claveTraslado(x.codigo, ctx.tiendas[de].id, ctx.tiendas[a].id));
-      moves.push({ codigo: x.codigo, color: x.color, hex: x.hex, de, a, q: aMano ?? q, sugerido: q, km: rt.km, min: rt.min, real: rt.real, motivo, destino });
+      const rt = ctx.ruta(de, a);
+      const pon = (p: { codigo: string; nombre: string; color: string; hex: string }, n: number) => {
+        const aMano = ctx.cantTraslado?.get(claveTraslado(p.codigo, ctx.tiendas[de].id, ctx.tiendas[a].id));
+        moves.push({ codigo: p.codigo, color: p.color, hex: p.hex, de, a, q: aMano ?? n, sugerido: n, km: rt.km, min: rt.min, real: rt.real, motivo, destino, variante: x.codigo,
+          ...(p.codigo !== x.codigo ? { nombre: p.nombre } : {}) });
+      };
+      let falta = q;
+      for (const p of partes) { const n = Math.min(falta, p.quedan[de]); if (n > 0) { pon(p, n); p.quedan[de] -= n; falta -= n; } }
+      if (falta > 0) pon(x, falta);
     };
     const rec: { i: number; v: number; need: number; urg: number; est: Estado }[] = [];
     const don: { i: number; sobra: number; motivo: string; vende: boolean }[] = [];
@@ -203,7 +218,7 @@ export function trasladosModelo(ctx: Contexto, g: Modelo): Traslado[] {
       const dec = ctx.decisionesParado!.get(claveParado(x.codigo, t.id));
       if (dec?.accion !== 'mover' || dec.destino == null) return;
       const a = ctx.tiendas.findIndex(z => z.id === dec.destino); if (a < 0 || a === i) return;
-      const resto = e - moves.filter(m => m.codigo === x.codigo && m.de === i).reduce((s2, m) => s2 + m.sugerido, 0);
+      const resto = e - moves.filter(m => m.variante === x.codigo && m.de === i).reduce((s2, m) => s2 + m.sugerido, 0);
       if (resto > 0) empuja(i, a, resto, MOTIVO_ELEGIDO, estadoTienda(ctx.tiendas[a], Math.max(0, x.s[a]?.[0] ?? 0), x.s[a]?.[1] ?? 0));
     });
   }
@@ -218,7 +233,7 @@ export function paradosSinDestino(ctx: Contexto, g: Modelo, moves: Traslado[] = 
   for (const x of g.variantes) x.s.forEach(([v0, e], i) => {
     const t = ctx.tiendas[i]; if (!t || t.especial || t.zona === 'Almacén' || v0 > 0 || e <= 0) return;
     const decision = ctx.decisionesParado?.get(claveParado(x.codigo, t.id)) ?? null;
-    const resto = e - moves.filter(m => m.codigo === x.codigo && m.de === i && m.motivo !== MOTIVO_ELEGIDO).reduce((a, m) => a + m.sugerido, 0);
+    const resto = e - moves.filter(m => (m.variante ?? m.codigo) === x.codigo && m.de === i && m.motivo !== MOTIVO_ELEGIDO).reduce((a, m) => a + m.sugerido, 0);
     if (resto <= 0 && !decision) return;
     const mejor = x.s.map(([v], j) => ({ j, v })).filter(o => o.j !== i && o.v > 0 && ctx.tiendas[o.j]?.activa && !ctx.tiendas[o.j].especial && ctx.tiendas[o.j].zona !== 'Almacén' && ctx.tiendas[o.j].lat != null)
       .sort((a, b) => b.v - a.v)[0]?.j ?? null;

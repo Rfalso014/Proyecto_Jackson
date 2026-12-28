@@ -2,6 +2,7 @@ export * from './tipos.ts';
 export * from './colores.ts';
 export * from './erp.ts';
 export * from './agrupar.ts';
+export * from './enlaces.ts';
 export * from './calculo.ts';
 export * from './pedido.ts';
 export * from './precios.ts';

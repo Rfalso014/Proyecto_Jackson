@@ -217,7 +217,8 @@ export function crearComparador<T extends { id: string; nombre: string }>(lista:
   return (nombre: string, max = 3): (T & { puntaje: number })[] => {
     const A = fichas(nombre), ramA = ramDe(nombre);
     return pre.map(({ m, f, ram }) => ({ ...m, puntaje: ramA && ram && ramA !== ram ? Math.round(puntaje(A, f) * 50) / 100 : puntaje(A, f) }))
-      .filter(x => x.puntaje >= 0.2).sort((a, b) => b.puntaje - a.puntaje).slice(0, max);
+      .filter(x => x.puntaje >= 0.2).sort((a, b) => b.puntaje - a.puntaje)
+      .filter((x, k, l) => l.findIndex(y => y.id === x.id) === k).slice(0, max);   // un equipo con dos nombres (accesorios enlazados) cuenta una vez
   };
 }
 /** La coincidencia es segura cuando el mejor se parece mucho y claramente más que el segundo: se une sola. */

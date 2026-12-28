@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { calcModelo, conCantidadesTraslado, conDecisionesParado, conPerfil, conSustitutos, crearFnRuta, todosLosTraslados } from '@baldera/core/calculo';
+import { mapaEnlaces, unirLineas } from '@baldera/core/enlaces';
 import { MODULOS, type LineaPedido, type Modulo, type Pedido } from '@baldera/core/tipos';
 import { cambioDeSesion } from './sesion.ts';
 import { api, type Sesion } from './api.ts';
@@ -139,6 +140,13 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
   }, [modulo, qc, guardarYa]);
 
   const an = qAn.data;
+  // accesorios recién enlazados: lo que el pedido tenía con el otro código pasa al principal
+  const enlaces = an?.modulo === modulo ? an.enlaces : undefined;
+  useEffect(() => {
+    if (soloLectura || !enlaces?.length || !qPed.data) return;
+    const mapa = mapaEnlaces(enlaces);
+    if (Object.keys(lineasRef.current).some(c => mapa.has(c))) setLineas(L => Object.fromEntries(unirLineas(Object.values(L), mapa).map(l => [l.codigo, l])));
+  }, [enlaces, qPed.data, setLineas, soloLectura]);
   // «Limpiar» (en Importar a mano): las pantallas quedan en blanco hasta importar hojas nuevas; el Histórico no se limpia
   const lim = useLimpieza();
   const qUlt = useQuery({ queryKey: ['ultimasHojas'], queryFn: api.ultimasHojas });

@@ -1,3 +1,4 @@
+import { indiceCodigos } from '@baldera/core/enlaces';
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { separarColor, titulo } from '@baldera/core/colores';
@@ -31,6 +32,7 @@ export function Ajustes() {
   const tiendasERP = an.tiendas.filter(t => !t.especial || t.alias.length);
   const lista = useMemo(() => modelos.filter(m => !buscar || (m.g.nombre + ' ' + m.g.variantes.map(v => v.codigo + ' ' + v.nombre).join(' ')).toLowerCase().includes(buscar.toLowerCase())).slice(0, 40), [modelos, buscar]);
   const porCodigo = useMemo(() => new Map(modelos.flatMap(m => m.g.variantes.map(v => [v.codigo, { g: m.g, v }] as const))), [modelos]);
+  const enTodos = useMemo(() => indiceCodigos(modelos.map(m => m.g)), [modelos]);
   const sust = an.sustitutos.map(gr => gr.map(id => modelos.find(m => m.g.id === id)?.g).filter(Boolean)) as { id: string; nombre: string }[][];
 
   if (qA.isLoading || !qA.data) return <Cargando />;
@@ -38,7 +40,7 @@ export function Ajustes() {
 
   return (
     <main className="flex-1 px-6 pt-6 pb-16 space-y-5">
-      <Cabecera ceja={`${MODULOS[modulo]} · Ajustes`} titulo={<>Ajustes</>} sub="Correcciones que la app recuerda: tiendas, columnas del ERP, reparto aprendido, agrupación de colores, descontinuados y sustitutos." />
+      <Cabecera ceja={`${MODULOS[modulo]} · Ajustes`} titulo={<>Ajustes</>} sub="Correcciones que la app recuerda: tiendas, columnas del ERP, reparto aprendido, agrupación de colores, descontinuados, sustitutos y accesorios enlazados." />
 
       {/* ---- columnas del ERP ---- */}
       <Seccion titulo="Columnas del ERP que no se reconocen" sub="Aparecen en los reportes pero no coinciden con ninguna tienda. Dile a la app qué son."
@@ -118,6 +120,18 @@ export function Ajustes() {
                   <button className="opacity-60" disabled={ocupado} onClick={() => hacer(() => api.sustitutos(modulo, { quitar: m.id }))} aria-label={`Quitar ${titulo(m.nombre)}`}>×</button></span>)}</li>))}</ul>)}
         </Seccion>
       </div>
+
+      {/* ---- accesorios enlazados ---- */}
+      {modulo === 'acc' && <Seccion titulo="Accesorios enlazados" sub="El mismo producto con otro nombre o código: cuentan como uno solo y se compran con el principal. Se enlazan al abrir el accesorio, en «Es el mismo que…».">
+        {!an.enlaces?.length ? <div className="text-sm opacity-60">Ninguno.</div> : (
+          <ul className="divide-y divide-base-300">{[...new Set(an.enlaces.map(e => e.principal))].map(p => { const x = enTodos.get(p); return (
+            <li key={p} className="py-2.5 text-sm"><div className="flex items-center gap-2"><Ico n="link" className="w-4 h-4 opacity-60" />
+              {x ? <button className="font-semibold hover:text-primary text-left" onClick={() => abrirModelo(x.g.id)}>{titulo(x.g.nombre)}</button> : <b>{p}</b>}
+              <span className="opacity-60 text-xs num">{p}</span><span className="badge badge-success badge-xs">principal</span></div>
+              <ul className="pl-6 mt-1 space-y-1">{an.enlaces!.filter(e => e.principal === p).map(e => <li key={e.codigo} className="flex items-center gap-2">
+                <span>{titulo(enTodos.get(e.codigo)?.parte?.nombre ?? 'No viene en el último reporte')}</span><span className="opacity-60 text-xs num">{e.codigo}</span>
+                <button className="btn btn-ghost btn-xs ml-auto" disabled={ocupado} onClick={() => hacer(async () => { await api.desenlazar(e.codigo); await qc.invalidateQueries({ queryKey: ['precios'] }); }, 'Enlace quitado: cada uno vuelve a su fila')}>Quitar enlace</button></li>)}</ul></li>); })}</ul>)}
+      </Seccion>}
 
       {/* ---- glosario ---- */}
       <Seccion titulo="Glosario" sub="Qué significa cada número y cada estado. También lo ves al pasar el puntero por el ⓘ de cada columna.">

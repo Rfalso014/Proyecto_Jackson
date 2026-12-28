@@ -1,5 +1,7 @@
 import { useContext, useEffect, type ReactNode } from 'react';
 import { ESTADO_HEX, ESTADO_TXT, type Estado, type Estatus, type Prioridad } from '@baldera/core/calculo';
+import { titulo } from '@baldera/core/colores';
+import type { Modelo } from '@baldera/core/tipos';
 import { Ctx } from '../estado.ts';
 
 const P: Record<string, ReactNode> = {
@@ -90,6 +92,17 @@ export function glosario(cob: number, dias: number): Record<string, [string, str
   };
 }
 /** Texto con ⓘ: al pasar el puntero muestra qué significa. */
+/** Accesorio enlazado: avisa de que la fila suma varios códigos del ERP. */
+export function MarcaEnlazado({ g }: { g: Modelo }) {
+  const otros = g.variantes.flatMap(v => (v.partes ?? []).filter(p => p.codigo !== v.codigo));
+  if (!otros.length) return null;
+  return <div className="text-[11px] opacity-70 flex items-center gap-1" title={otros.map(p => `${titulo(p.nombre)} (${p.codigo})`).join('\n')}>
+    <Ico n="link" className="w-3 h-3" />enlazado con {otros.length === 1 ? titulo(otros[0].nombre) : `${otros.length} más`}</div>;
+}
+/** En un traslado: la tienda lo tiene con el código enlazado, no con el principal. */
+export function CodigoReal({ m }: { m: { codigo: string; nombre?: string } }) {
+  return m.nombre ? <span className="badge badge-ghost badge-sm gap-1" title={`En esa tienda está en el ERP como «${titulo(m.nombre)}»`}><Ico n="link" className="w-3 h-3" />código {m.codigo}</span> : null;
+}
 export function Ayuda({ k, children, der = false }: { k: string; children?: ReactNode; der?: boolean }) {
   const e = useContext(Ctx);
   const [t, d] = glosario(e?.ctx.cob ?? 15, e?.ctx.dias ?? 30)[k] ?? [k, ''];

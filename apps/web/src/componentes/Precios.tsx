@@ -98,6 +98,9 @@ function agruparSuplidores(d: DatosPrecios) {
 }
 
 const ITBIS = 1.18;
+/** Los nombres con que se busca cada equipo: el suyo (con la red del ERP) y, si tiene accesorios enlazados, también los de ellos. */
+const nombresParaComparar = (equipos: Equipo[]) => equipos.flatMap(e => [{ id: e.id, nombre: e.id + (/^[2345]G$/.test(e.red) ? ' ' + e.red : '') },
+  ...[...new Set(e.articulos.map(a => a.enlazado).filter((x): x is string => !!x && x !== e.id))].map(nombre => ({ id: e.id, nombre }))]);
 /** Unir por código (los catálogos de accesorios lo traen) y, si el código no está en tu lista, qué equipos no pueden ser:
     los que tienen otro código de la misma familia («UNKCAB00168» no es el «UNKCAB00148» por mucho que se parezca el nombre). */
 function unirPorCodigo(erp: ArticuloErp[]) {
@@ -125,7 +128,8 @@ function calcularPrecios(d: DatosPrecios | undefined): Resuelto {
   const porBase = new Map<string, ArticuloErp[]>();
   for (const a of d?.erp ?? []) { const l = porBase.get(a.base) ?? []; l.push(a); porBase.set(a.base, l); }
   const mio = (a: ArticuloErp) => d?.contra === 'costo' ? Math.round((a.costo ?? 0) * ITBIS) : a.importe;
-  const preciosDe = (as: ArticuloErp[]) => { const ps = as.map(mio).filter(p => p > 0); return ps.length ? { precio: Math.min(...ps), precioMax: Math.max(...ps) } : { precio: 0, precioMax: 0 }; };
+  const preciosDe = (as: ArticuloErp[]) => { const con = (xs: ArticuloErp[]) => xs.map(mio).filter(p => p > 0), propios = con(as.filter(a => !a.enlazado)), ps = propios.length ? propios : con(as);   // enlazados: manda el precio del principal
+    return ps.length ? { precio: Math.min(...ps), precioMax: Math.max(...ps) } : { precio: 0, precioMax: 0 }; };
   const equipos: Equipo[] = [...porBase].map(([base, as]) => ({
     id: base, nombre: titulo(base), articulos: as, ...preciosDe(as),
     marca: marcaDe(as.find(a => a.marca)?.marca ?? ''), tipo: tipoDe(as.find(a => a.tipo)?.tipo ?? ''), red: as.find(a => a.red)?.red ?? '',
@@ -135,7 +139,7 @@ function calcularPrecios(d: DatosPrecios | undefined): Resuelto {
   const recordado = crearMemoria(d?.memoria, ids);
   const codigos = unirPorCodigo(d?.erp ?? []);
   // la red del ERP (4G/5G) también cuenta: un A17 5G del suplidor no es el A17 4G de la lista
-  const comparar = crearComparador(equipos.map(e => ({ id: e.id, nombre: e.id + (/^[2345]G$/.test(e.red) ? ' ' + e.red : '') })));
+  const comparar = crearComparador(nombresParaComparar(equipos));
   const porEquipo = new Map<string, Coincidencia[]>(), revisar: { item: ItemPrecio; sug: { id: string; nombre: string; puntaje: number }[] }[] = [];
   const deItem = new Map<string, string | null>();   // «suplidor|nombre» → equipo (para el historial de precios)
   let fuera = 0;   // productos del suplidor que no se parecen a nada de la lista (no los vendes)
@@ -251,7 +255,7 @@ export function Precios() {
   const terminarCola = () => { setCola(null); setSub(null); scrollTo({ top: 0 }); };
 
   const unir: Unir = useMemo(() => {
-    const comp = crearComparador(equipos.map(e => ({ id: e.id, nombre: e.id + (/^[2345]G$/.test(e.red) ? ' ' + e.red : '') })));
+    const comp = crearComparador(nombresParaComparar(equipos));
     const porId = new Map(equipos.map(e => [e.id, e]));
     const recordado = crearMemoria(d?.memoria, new Set(porId.keys()));
     const codigos = unirPorCodigo(d?.erp ?? []);
@@ -634,7 +638,7 @@ function Detalle({ e, cs, equipos, equipoDe, sinLista, contraCosto }: { e: Equip
       <div><div className="text-xs font-bold mb-1">En la lista del ERP</div>
         {sinLista ? <div className="text-sm opacity-60">Tu lista del ERP no está cargada: aquí se comparan solo los suplidores.</div> :
         <table className="table table-xs"><thead><tr><th>Código</th><th>Nombre (articulo_descrip)</th>{contraCosto && <th className="text-right">Costo + ITBIS</th>}<th className="text-right">{contraCosto ? 'Precio de venta' : 'Precio (importe)'}</th></tr></thead>
-          <tbody>{e.articulos.map(a => <tr key={a.codigo}><td className="num">{a.codigo}</td><td>{a.descripcion}</td>{contraCosto && <td className="text-right num font-semibold">{a.costo ? rd(a.costo * ITBIS) : '—'}</td>}<td className="text-right num">{a.importe ? rd(a.importe) : '—'}</td></tr>)}</tbody></table>}</div>
+          <tbody>{e.articulos.map(a => <tr key={a.codigo}><td className="num">{a.codigo}</td><td>{a.descripcion}{a.enlazado && <span className="badge badge-ghost badge-xs ml-1.5">enlazado</span>}</td>{contraCosto && <td className="text-right num font-semibold">{a.costo ? rd(a.costo * ITBIS) : '—'}</td>}<td className="text-right num">{a.importe ? rd(a.importe) : '—'}</td></tr>)}</tbody></table>}</div>
       <div><div className="text-xs font-bold mb-1">Leído en los suplidores</div>
         {!cs.length ? <div className="text-sm opacity-60">Ningún suplidor lo tiene.</div> :
         <table className="table table-xs"><tbody>{cs.slice().sort((a, b) => a.item.precio - b.item.precio).map(c => (

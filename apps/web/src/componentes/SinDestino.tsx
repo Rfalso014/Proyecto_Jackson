@@ -4,7 +4,7 @@ import { fmtMin, paradosSinDestino, trasladosModelo, type ParadoSinDestino } fro
 import { titulo } from '@baldera/core/colores';
 import type { Analisis, Modelo } from '@baldera/core/tipos';
 import { api } from '../api.ts';
-import { useEstado } from '../estado.ts';
+import { textoModelo, useEstado } from '../estado.ts';
 
 const fecha = (s: string | null) => s ? new Date(s + 'T00:00').toLocaleDateString('es-DO', { day: 'numeric', month: 'short' }) : '';
 
@@ -16,7 +16,7 @@ export function useSinDestino(busqueda: string) {
   return useMemo(() => {
     const b = busqueda.toLowerCase(), out: FilaSinDestino[] = [];
     for (const { g } of modelos) {
-      if (b && !g.nombre.toLowerCase().includes(b)) continue;
+      if (b && !textoModelo(g).includes(b)) continue;
       for (const p of paradosSinDestino(ctx, g, trasladosModelo(ctx, g))) out.push({ g, p });
     }
     return out;

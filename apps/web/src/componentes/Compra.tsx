@@ -5,9 +5,9 @@ import { titulo } from '@baldera/core/colores';
 import { ALMACENES_CLARO, ITBIS, origenPorDefecto, origenTexto, suplidoresDe } from '@baldera/core/pedido-ui';
 import type { Contexto, Modelo, Modulo } from '@baldera/core/tipos';
 import { api } from '../api.ts';
-import { conDisponible, conOrigen, conTotal, faltaClaro, origenModelo, totalModelo, useEstado, type Lineas } from '../estado.ts';
+import { conDisponible, conOrigen, conTotal, faltaClaro, origenModelo, textoModelo, totalModelo, useEstado, type Lineas } from '../estado.ts';
 import { pesos, ponerItbis, useCostosClaro } from '../costos.ts';
-import { Ayuda, BadgeEstatus, BadgePrio, Ico } from './ui.tsx';
+import { Ayuda, BadgeEstatus, MarcaEnlazado, BadgePrio, Ico } from './ui.tsx';
 import { PopFiltro, describirFiltro, filtroActivo, pasaFiltro, type FiltroCol, type Valor } from './FiltroColumna.tsx';
 import { CLAVE_ALERTAS, fechaCorta, useVencimientosLuis } from './PorVencerLuis.tsx';
 import { CoberturaBarra } from './Cobertura.tsx';
@@ -77,6 +77,7 @@ const Fila = memo(function Fila({ g, c, modulo, ctx, lineas, revisado, vencer, p
     <tr className={`cursor-pointer hover:bg-base-200/60 ${t ? 'bg-primary/5 shadow-[inset_3px_0_0_var(--color-primary)]' : ''} ${revisado && !t ? 'opacity-70' : ''}`} onClick={() => abrirModelo(g.id)}>
       <td>
         <div className={`font-semibold ${g.descontinuado ? 'line-through decoration-1 opacity-60' : ''}`}>{titulo(g.nombre)}</div>
+        <MarcaEnlazado g={g} />
         <div className="flex items-center gap-1.5 mt-1">
           {g.variantes.map(v => <span key={v.codigo} className="swatch" style={{ background: v.hex }} title={v.color} />)}
           {g.descontinuado && <span className="badge badge-xs badge-warning">descontinuado</span>}
@@ -187,7 +188,7 @@ export const Compra = memo(function Compra({ busqueda, setBusqueda, irA }: { bus
 
   // filas que pasan los chips rápidos y la búsqueda (sobre estas se aplican los filtros de columna)
   const base = useMemo(() => modelos.filter(({ g, c }) => (rapido === 'Por vencer' ? !!vencerDe(g) : (RAPIDOS[rapido] ?? RAPIDOS.Todos)(c, g, totalModelo(g, lineas), revisados.has(g.id)))
-    && (!busqueda || (g.nombre + ' ' + g.variantes.map(v => v.codigo + ' ' + v.nombre).join(' ')).toLowerCase().includes(busqueda.toLowerCase()))), [modelos, rapido, busqueda, lineas, revisados, vencerDe]);
+    && (!busqueda || textoModelo(g).includes(busqueda.toLowerCase()))), [modelos, rapido, busqueda, lineas, revisados, vencerDe]);
   const pasaTodo = useCallback((x: { g: Modelo; c: Calculo }, salvo?: Col) => (Object.keys(filtros) as Col[]).every(k => k === salvo || pasaFiltro(filtros[k], valor(k, x))), [filtros, valor]);
   const lista = useMemo(() => {
     const L = base.filter(x => pasaTodo(x));

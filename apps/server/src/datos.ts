@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  agrupar, combinar, conCantidadesTraslado, conDecisionesParado, conPerfil, conSustitutos, crearFnRuta, esOficinaClaro, leerReporte, MODULOS, OFICINAS_CLARO, repartoAuto, titulo, todosLosTraslados,
+  agrupar, combinar, indiceCodigos, mapaEnlaces, principalDe, unirEnlazados, unirLineas, conCantidadesTraslado, conDecisionesParado, conPerfil, conSustitutos, crearFnRuta, esOficinaClaro, leerReporte, MODULOS, OFICINAS_CLARO, repartoAuto, titulo, todosLosTraslados,
   type DevolucionClaro, type ItemRuta,
-  type Analisis, type CantidadTraslado, type DecisionParado, type ParadoDesde, type Contexto, type LineaPedido, type Modulo, type Pedido, type Tienda, type TrasladoAceptado, type Zona,
+  type Analisis, type CantidadTraslado, type DecisionParado, type ParadoDesde, type Contexto, type Enlace, type LineaPedido, type Modulo, type Pedido, type Tienda, type TrasladoAceptado, type Zona,
 } from '@baldera/core';
 import type { Db } from './db.ts';
 import * as H from './habitos.ts';
@@ -135,28 +135,38 @@ export async function analisis(db: Db, modulo: Modulo, cob: number, cargaId?: nu
   const desc = new Set((await db.q<{ codigo: string }>('select codigo from descontinuados where modulo = $1', [modulo])).map(r => r.codigo));
   const porCodigo = new Map<string, Record<number, [number, number]>>();
   for (const f of filas) { const d = porCodigo.get(f.codigo) ?? {}; d[f.tienda_id] = [Number(f.v), Number(f.e)]; porCodigo.set(f.codigo, d); }
-  const arts = [...porCodigo].map(([codigo, datos]) => ({ codigo, nombre: nombres.get(codigo) ?? codigo, datos }));
+  const enlaces = await listarEnlaces(db, modulo), mapa = mapaEnlaces(enlaces);
+  const arts = unirEnlazados([...porCodigo].map(([codigo, datos]) => ({ codigo, nombre: nombres.get(codigo) ?? codigo, datos })), mapa, nombres);
+  const filasU = !mapa.size ? filas : arts.flatMap(a => Object.entries(a.datos).map(([t, [v, e]]) => ({ codigo: a.codigo, tienda_id: Number(t), v, e })));
   return {
     modulo, cargaId: carga.id, creado: carga.creado, desde: carga.desde, hasta: carga.hasta, dias: carga.dias, cobertura: cob,
     tiendas: T, modelos: agrupar(arts, T, manual, desc), vendidosSinExistencia: carga.resumen?.vendidosSinExistencia ?? [],
     sustitutos: await gruposSustitutos(db, modulo),
+    enlaces,
     traslados: await cantidadesTraslado(db, modulo, carga.id),
-    paradosDesde: await paradosDesde(db, modulo, carga, filas),
+    paradosDesde: await paradosDesde(db, modulo, carga, filasU, mapa.size > 0),
     decisionesParado: await db.q<DecisionParado>('select codigo, tienda_id as tienda, accion, destino_id as destino from parado_decisiones where modulo = $1 and carga_id = $2', [modulo, carga.id]),
     perfil: await H.perfil(db, modulo, carga, cob, arts),
   };
 }
 
+/** Filas de varias cargas que cumplen la condición. Con accesorios enlazados se mira la suma de los que son el mismo. */
+async function filasQue(db: Db, ids: number[], cond: 'v <= 0 and e > 0' | 'v > 0 and e <= 0', conEnlaces: boolean) {
+  const en = ids.map((_, k) => '$' + (k + 1)).join(',');
+  return db.q<{ carga_id: number; codigo: string; tienda_id: number }>(!conEnlaces ? `select carga_id, codigo, tienda_id from carga_filas where carga_id in (${en}) and ${cond}`
+    : `select carga_id, codigo, tienda_id from (select f.carga_id, coalesce(l.principal, f.codigo) as codigo, f.tienda_id, sum(f.v) as v, sum(f.e) as e
+        from carga_filas f left join enlaces_accesorios l on l.codigo = f.codigo where f.carga_id in (${en}) group by 1, 2, 3) x where ${cond}`, ids);
+}
+
 /** Para cada parado de la carga (no vendió y tiene), cuántas cargas seguidas lleva así y desde qué fecha. */
-async function paradosDesde(db: Db, modulo: Modulo, carga: { id: number; creado: string; desde: string | null }, filas: { codigo: string; tienda_id: number; v: string; e: string }[]): Promise<ParadoDesde[]> {
+async function paradosDesde(db: Db, modulo: Modulo, carga: { id: number; creado: string; desde: string | null }, filas: { codigo: string; tienda_id: number; v: string | number; e: string | number }[], conEnlaces: boolean): Promise<ParadoDesde[]> {
   const actuales = filas.filter(f => Number(f.v) <= 0 && Number(f.e) > 0);
   if (!actuales.length) return [];
   const previas = await db.q<{ id: number; desde: string | null }>('select id, desde::text as desde from cargas where modulo = $1 and colocada and creado < $2 order by creado desc limit 24', [modulo, carga.creado]);
   const hay = new Set<string>();
   if (previas.length) {
     const ids = previas.map(p => p.id);
-    for (const f of await db.q<{ carga_id: number; codigo: string; tienda_id: number }>(
-      `select carga_id, codigo, tienda_id from carga_filas where carga_id in (${ids.map((_, k) => '$' + (k + 1)).join(',')}) and v <= 0 and e > 0`, ids)) hay.add(`${f.carga_id}|${f.codigo}|${f.tienda_id}`);
+    for (const f of await filasQue(db, ids, 'v <= 0 and e > 0', conEnlaces)) hay.add(`${f.carga_id}|${f.codigo}|${f.tienda_id}`);
   }
   return actuales.map(f => {
     let cargas = 1, desde = carga.desde;
@@ -182,8 +192,7 @@ export async function historicoQuiebres(db: Db, modulo: Modulo) {
     'select id, creado, desde::text as desde, hasta::text as hasta from cargas where modulo = $1 and colocada order by creado desc limit 24', [modulo])).reverse();
   if (!cargas.length) return [];
   const ids = cargas.map(c => c.id);
-  const filas = await db.q<{ carga_id: number; codigo: string; tienda_id: number }>(
-    `select carga_id, codigo, tienda_id from carga_filas where carga_id in (${ids.map((_, k) => '$' + (k + 1)).join(',')}) and v > 0 and e <= 0`, ids);
+  const filas = await filasQue(db, ids, 'v > 0 and e <= 0', (await listarEnlaces(db, modulo)).length > 0);
   return cargas.map(c => {
     const pares = filas.filter(f => f.carga_id === c.id && normales.has(f.tienda_id)).map(f => [f.codigo, f.tienda_id] as [string, number]);
     return { id: c.id, creado: c.creado, desde: c.desde, hasta: c.hasta, equipos: pares.length, tiendasAfectadas: new Set(pares.map(p => p[1])).size, pares };
@@ -271,9 +280,9 @@ export async function itemsRuta(db: Db, cob: number): Promise<ItemRuta[]> {
   const acc = await aceptados(db), out: ItemRuta[] = [];
   for (const m of Object.keys(MODULOS) as Modulo[]) {
     const an = await analisis(db, m, cob), deM = acc.filter(x => x.modulo === m && x.cantidad > 0);
-    const porCodigo = new Map(an.modelos.flatMap(g => g.variantes.map(v => [v.codigo, { g, v }] as const)));
+    const porCodigo = indiceCodigos(an.modelos);
     const traslado = (x: TrasladoAceptado): ItemRuta => { const gv = porCodigo.get(x.codigo);
-      return { modulo: m, tipo: 'traslado', codigo: x.codigo, nombre: gv ? `${titulo(gv.g.nombre)} ${gv.v.color}`.trim() : x.modelo || x.codigo, color: gv?.v.color ?? '', hex: gv?.v.hex ?? '#999999',
+      return { modulo: m, tipo: 'traslado', codigo: x.codigo, nombre: gv ? `${titulo(gv.parte?.nombre ?? gv.g.nombre)} ${gv.parte?.color ?? gv.v.color}`.trim() : x.modelo || x.codigo, color: gv?.v.color ?? '', hex: gv?.v.hex ?? '#999999',
         de: x.de, a: x.a, cantidad: Math.min(999, Math.round(x.cantidad)), modeloLuis: x.modelo ? x.modelo.slice(0, 200) : null, nota: x.motivo ? x.motivo.slice(0, 300) : null }; };
     if (!an.modelos.length) { out.push(...deM.map(traslado)); continue; }   // sin reporte cargado: va tal cual
     const ctx = await contexto(db, an), p = await pedidoActual(db, m);
@@ -312,7 +321,12 @@ export async function pedidoActual(db: Db, modulo: Modulo): Promise<Pedido> {
 export async function leerPedido(db: Db, id: number, modulo: Modulo): Promise<Pedido> {
   const [p] = await db.q<{ id: number; estado: Pedido['estado'] }>('select id, estado from pedidos where id = $1 and modulo = $2', [id, modulo]);
   if (!p) throw Object.assign(new Error('Pedido no encontrado'), { statusCode: 404 });
-  const lineas = await db.q<LineaPedido>('select codigo, cantidad, origen, reparto, disponible, tocadas from pedido_lineas where pedido_id = $1 order by codigo', [id]);
+  let lineas = await db.q<LineaPedido>('select codigo, cantidad, origen, reparto, disponible, tocadas from pedido_lineas where pedido_id = $1 order by codigo', [id]);
+  // en el pedido en curso, lo que estaba con un código enlazado pasa al principal (los ya enviados se quedan como salieron)
+  if (p.estado === 'borrador') {
+    const unidas = unirLineas(lineas, mapaEnlaces(await listarEnlaces(db, modulo)));
+    if (unidas !== lineas) { await db.tx(q => escribirLineas(q, id, unidas)); lineas = unidas; }
+  }
   const revisados = (await db.q<{ modelo_id: string }>('select modelo_id from pedido_revisados where pedido_id = $1', [id])).map(r => r.modelo_id);
   return { id: p.id, modulo, estado: p.estado, lineas, revisados };
 }
@@ -324,6 +338,7 @@ async function escribirLineas(q: Db['q'], pedidoId: number, lineas: LineaPedido[
 /** `id`: el pedido que tenía abierto la pantalla. Si ya no es el actual (se importaron hojas nuevas o se marcó enviado),
  *  no se guarda: una pestaña vieja volvería a llenar «Comprar» con las cantidades de antes. */
 export async function guardarLineas(db: Db, modulo: Modulo, lineas: LineaPedido[], id?: number): Promise<Pedido> {
+  lineas = unirLineas(lineas, mapaEnlaces(await listarEnlaces(db, modulo)));   // una pestaña abierta de antes todavía manda el código enlazado
   const p = await pedidoActual(db, modulo);
   if (id != null && id !== p.id) throw Object.assign(new Error('este pedido ya se cerró o se importaron hojas nuevas. «Comprar» empieza de nuevo.'), { statusCode: 409 });
   await db.tx(async q => {
@@ -342,11 +357,12 @@ async function datosParaAprender(db: Db, modulo: Modulo, codigos: string[]) {
   if (!codigos.length) return { tiendas: T, modelos: [] };
   const [carga] = await db.q<{ id: number }>('select id from cargas where modulo = $1 and colocada order by creado desc limit 1', [modulo]);
   if (!carga) return { tiendas: T, modelos: [] };
-  const filas = await db.q<{ codigo: string; tienda_id: number; v: string; e: string }>('select codigo, tienda_id, v, e from carga_filas where carga_id = $1 and codigo = any($2)', [carga.id, codigos]);
+  const mapa = mapaEnlaces(await listarEnlaces(db, modulo));
+  const filas = await db.q<{ codigo: string; tienda_id: number; v: string; e: string }>('select codigo, tienda_id, v, e from carga_filas where carga_id = $1 and codigo = any($2)', [carga.id, [...codigos, ...mapa.keys()]]);
   const nombres = new Map((await db.q<{ codigo: string; nombre: string }>('select codigo, nombre from articulos where modulo = $1 and codigo = any($2)', [modulo, codigos])).map(r => [r.codigo, r.nombre]));
   const idx = new Map(T.map((t, i) => [t.id, i]));
   const s = new Map<string, [number, number][]>();
-  for (const f of filas) { const a = s.get(f.codigo) ?? T.map(() => [0, 0] as [number, number]); const i = idx.get(f.tienda_id); if (i != null) a[i] = [Number(f.v), Number(f.e)]; s.set(f.codigo, a); }
+  for (const f of filas) { const c = principalDe(mapa, f.codigo), a = s.get(c) ?? T.map(() => [0, 0] as [number, number]); const i = idx.get(f.tienda_id); if (i != null) a[i] = [a[i][0] + Number(f.v), a[i][1] + Number(f.e)]; s.set(c, a); }
   return { tiendas: T, modelos: [{ variantes: [...s].map(([codigo, x]) => ({ codigo, nombre: nombres.get(codigo) ?? codigo, s: x })) }] };
 }
 /** Marca (o desmarca) un modelo como revisado en el pedido en curso. */
@@ -361,8 +377,9 @@ export interface PedidoAnterior { id: number; fecha: string; lineas: { codigo: s
   /** Lo que ya no viene en las hojas en uso: no se puede recuperar porque no saldría en la tabla. */
   faltan: { codigo: string; nombre: string; cantidad: number }[] }
 async function codigosEnUso(db: Db, modulo: Modulo) {
+  const mapa = mapaEnlaces(await listarEnlaces(db, modulo));
   return new Set((await db.q<{ codigo: string }>(`select distinct codigo from carga_filas where carga_id =
-    (select id from cargas where modulo = $1 and colocada order by creado desc limit 1)`, [modulo])).map(r => r.codigo));
+    (select id from cargas where modulo = $1 and colocada order by creado desc limit 1)`, [modulo])).flatMap(r => [r.codigo, principalDe(mapa, r.codigo)]));
 }
 /** El más reciente sin enviar que se vació al importar hojas nuevas; null si no hay ninguno esperando. */
 export async function pedidoAnterior(db: Db, modulo: Modulo): Promise<PedidoAnterior | null> {
@@ -371,18 +388,19 @@ export async function pedidoAnterior(db: Db, modulo: Modulo): Promise<PedidoAnte
   if (!p) return null;
   const ls = await db.q<{ codigo: string; cantidad: number; nombre: string | null }>(`select l.codigo, l.cantidad, a.nombre from pedido_lineas l
     left join articulos a on a.modulo = $2 and a.codigo = l.codigo where l.pedido_id = $1 order by l.codigo`, [p.id, modulo]);
-  const hay = await codigosEnUso(db, modulo);
+  const hay = await codigosEnUso(db, modulo), mapa = mapaEnlaces(await listarEnlaces(db, modulo));
+  for (const l of ls.splice(0)) { const codigo = principalDe(mapa, l.codigo), ya = ls.find(x => x.codigo === codigo); if (ya) ya.cantidad += l.cantidad; else ls.push({ ...l, codigo }); }
   return { id: p.id, fecha: p.actualizado, lineas: ls.filter(l => hay.has(l.codigo)).map(l => ({ codigo: l.codigo, cantidad: l.cantidad })),
     faltan: ls.filter(l => !hay.has(l.codigo)).map(l => ({ codigo: l.codigo, nombre: l.nombre ?? l.codigo, cantidad: l.cantidad })) };
 }
 /** Vuelve a ser el pedido en curso. Es el mismo pedido (mismo número), no una copia: así el reparto aprendido no se cuenta dos veces.
  *  Lo que ya pusiste después de importar manda sobre lo viejo. Lo que no se recupera queda en el otro pedido, como «descartado». */
 export async function recuperarPedido(db: Db, modulo: Modulo, id: number): Promise<Pedido> {
-  const actual = await pedidoActual(db, modulo), hay = await codigosEnUso(db, modulo);
+  const actual = await pedidoActual(db, modulo), hay = await codigosEnUso(db, modulo), mapa = mapaEnlaces(await listarEnlaces(db, modulo));
   await db.tx(async q => {
     const [v] = await q<{ id: number }>(`update pedidos set estado = 'borrador', actualizado = now() where id = $1 and modulo = $2 and estado = 'reemplazado' returning id`, [id, modulo]);
     if (!v) throw Object.assign(new Error('Ese pedido ya se recuperó o se descartó.'), { statusCode: 409 });
-    const leer = (n: number) => q<LineaPedido>('select codigo, cantidad, origen, reparto, disponible, tocadas from pedido_lineas where pedido_id = $1', [n]);
+    const leer = async (n: number) => unirLineas(await q<LineaPedido>('select codigo, cantidad, origen, reparto, disponible, tocadas from pedido_lineas where pedido_id = $1', [n]), mapa);
     const viejas = await leer(id), nuevas = await leer(actual.id!), puestas = new Set(nuevas.map(l => l.codigo));
     const vuelve = (l: LineaPedido) => hay.has(l.codigo) && !puestas.has(l.codigo);
     await escribirLineas(q, id, [...viejas.filter(vuelve), ...nuevas]);
@@ -561,6 +579,35 @@ export async function quitarSustituto(db: Db, modulo: Modulo, id: string) {
   await guardarGrupos(db, modulo, gs.map(g => g.filter(x => x !== id)));
 }
 
+/* ---------------- accesorios enlazados (el mismo producto con otro código) ---------------- */
+export async function listarEnlaces(db: Db, modulo: Modulo): Promise<Enlace[]> {
+  return modulo === 'acc' ? db.q<Enlace>('select codigo, principal from enlaces_accesorios order by principal, codigo') : [];
+}
+/** Enlaza varios códigos (y los que ya tuvieran enlazados): todos cuentan como `principal`. También sirve para cambiar el principal. */
+export async function enlazar(db: Db, codigos: string[], principal: string): Promise<Enlace[]> {
+  const pedidos = [...new Set([...codigos, principal])];
+  if (pedidos.length < 2) throw Object.assign(new Error('Elige dos accesorios distintos para enlazarlos.'), { statusCode: 400 });
+  await db.tx(async q => {
+    const hay = new Set((await q<{ codigo: string }>(`select codigo from articulos where modulo = 'acc' and codigo = any($1)`, [pedidos])).map(r => r.codigo));
+    const falta = pedidos.find(c => !hay.has(c));
+    if (falta) throw Object.assign(new Error(`El código ${falta} no está en Accesorios.`), { statusCode: 400 });
+    const mapa = mapaEnlaces(await q<Enlace>('select codigo, principal from enlaces_accesorios'));
+    const raices = new Set(pedidos.map(c => principalDe(mapa, c)));
+    const todos = new Set([...pedidos, ...raices, ...[...mapa].filter(([, p]) => raices.has(p)).map(([c]) => c)]);
+    await q('delete from enlaces_accesorios where codigo = any($1)', [[...todos]]);
+    for (const c of todos) if (c !== principal) await q('insert into enlaces_accesorios (codigo, principal) values ($1,$2)', [c, principal]);
+  });
+  await registrar(db, 'accesorios_enlazados', 'acc', { principal, codigos: pedidos.filter(c => c !== principal) });
+  return listarEnlaces(db, 'acc');
+}
+/** Quita el enlace de un código: vuelve a su propia fila con sus números. */
+export async function desenlazar(db: Db, codigo: string): Promise<Enlace[]> {
+  const [x] = await db.q<Enlace>('delete from enlaces_accesorios where codigo = $1 returning codigo, principal', [codigo]);
+  if (!x) throw Object.assign(new Error('Ese accesorio ya no está enlazado.'), { statusCode: 404 });
+  await registrar(db, 'accesorio_desenlazado', 'acc', { ...x });
+  return listarEnlaces(db, 'acc');
+}
+
 /* ---------------- ajustes ---------------- */
 export async function ajustes(db: Db, modulo: Modulo) {
   const [ultima] = await db.q<{ id: number; resumen: { desconocidas?: string[] } }>('select id, resumen from cargas where modulo = $1 and colocada order by creado desc limit 1', [modulo]);
@@ -609,7 +656,7 @@ export const PARTES_BORRABLES = {
   reportes: 'Reportes cargados (ventas, existencia y lista de precios del ERP) y lo que sale de ellos',
   pedidos: 'Pedidos y su historial de envíos',
   precios: 'Suplidores, sus precios, las listas por foto (y las fotos traídas de WhatsApp), la papelera y lo que la app recuerda de «Por revisar»',
-  decisiones: 'Decisiones guardadas: grupos de colores, descontinuados, sustitutos y columnas ignoradas',
+  decisiones: 'Decisiones guardadas: grupos de colores, descontinuados, sustitutos, accesorios enlazados y columnas ignoradas',
   registro: 'Registro de eventos',
   habitos: 'Reparto aprendido: tus distribuciones leídas, lo aprendido de los pedidos y las ventas por mes',
 } as const;
@@ -625,7 +672,7 @@ export async function borrarDatos(db: Db, partes: ParteBorrable[]) {
       await q('delete from erp_precios'); await q('delete from erp_costos'); await q('delete from erp_listas');
     }
     if (p.has('precios')) { await q('delete from whatsapp_fotos'); await q('delete from precio_fuentes'); await q('delete from precio_memoria'); await q(`delete from papelera where tipo = 'suplidor'`); }   // con items, historial y listas por foto
-    if (p.has('decisiones')) for (const t of ['grupos_manual', 'descontinuados', 'sustitutos', 'columnas_ignoradas']) await q(`delete from ${t}`);
+    if (p.has('decisiones')) for (const t of ['grupos_manual', 'descontinuados', 'sustitutos', 'enlaces_accesorios', 'columnas_ignoradas']) await q(`delete from ${t}`);
     if (p.has('registro')) await q('delete from eventos');
     if (p.has('habitos')) for (const t of ['reparto_habitos', 'ventas_mes', 'ventas_marca', 'marca_articulo']) await q(`delete from ${t}`);
   });
