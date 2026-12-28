@@ -59,6 +59,14 @@ export interface NuevaCarga {
   /** false = llegó sola (bot o carpeta de entrada): queda en espera hasta «Colocar los nuevos» */
   colocada?: boolean;
   origen?: string | null;
+  /** true = son las mismas hojas leídas otra vez (Ajustes): el pedido en curso no se vacía. */
+  conservarPedido?: boolean;
+}
+/** Hojas nuevas en uso: «Comprar» empieza vacío en ese módulo. Lo que había no se borra, queda aparte como «reemplazado»
+ *  (no sale en pantallas, ni en el histórico, ni en la Ruta). */
+export async function vaciarPedidoActual(q: Db['q'], modulo: Modulo) {
+  await q(`update pedidos p set estado = 'reemplazado' where modulo = $1 and estado = 'borrador'
+    and (exists (select 1 from pedido_lineas l where l.pedido_id = p.id) or exists (select 1 from pedido_revisados r where r.pedido_id = p.id))`, [modulo]);
 }
 export async function guardarCarga(db: Db, c: NuevaCarga) {
   const T = await tiendas(db);
@@ -104,6 +112,7 @@ export async function guardarCarga(db: Db, c: NuevaCarga) {
       `insert into articulos (modulo, codigo, nombre) values ($1,$2,$3) on conflict (modulo, codigo) do update set nombre = excluded.nombre, visto = now()`,
       [c.modulo, a.codigo, a.nombre]);
     await q('insert into eventos (tipo, modulo, detalle) values ($1,$2,$3)', [colocada ? 'carga' : 'carga_en_espera', c.modulo, JSON.stringify({ id, ...resumen })]);
+    if (colocada && !c.conservarPedido) await vaciarPedidoActual(q, c.modulo);
     return id;
   });
   return { id, resumen, colocada: enUso };
@@ -301,14 +310,17 @@ export async function pedidoActual(db: Db, modulo: Modulo): Promise<Pedido> {
   return leerPedido(db, p.id, modulo);
 }
 export async function leerPedido(db: Db, id: number, modulo: Modulo): Promise<Pedido> {
-  const [p] = await db.q<{ id: number; estado: 'borrador' | 'enviado' }>('select id, estado from pedidos where id = $1 and modulo = $2', [id, modulo]);
+  const [p] = await db.q<{ id: number; estado: Pedido['estado'] }>('select id, estado from pedidos where id = $1 and modulo = $2', [id, modulo]);
   if (!p) throw Object.assign(new Error('Pedido no encontrado'), { statusCode: 404 });
   const lineas = await db.q<LineaPedido>('select codigo, cantidad, origen, reparto, disponible, tocadas from pedido_lineas where pedido_id = $1 order by codigo', [id]);
   const revisados = (await db.q<{ modelo_id: string }>('select modelo_id from pedido_revisados where pedido_id = $1', [id])).map(r => r.modelo_id);
   return { id: p.id, modulo, estado: p.estado, lineas, revisados };
 }
-export async function guardarLineas(db: Db, modulo: Modulo, lineas: LineaPedido[]): Promise<Pedido> {
+/** `id`: el pedido que tenía abierto la pantalla. Si ya no es el actual (se importaron hojas nuevas o se marcó enviado),
+ *  no se guarda: una pestaña vieja volvería a llenar «Comprar» con las cantidades de antes. */
+export async function guardarLineas(db: Db, modulo: Modulo, lineas: LineaPedido[], id?: number): Promise<Pedido> {
   const p = await pedidoActual(db, modulo);
+  if (id != null && id !== p.id) throw Object.assign(new Error('este pedido ya se cerró o se importaron hojas nuevas. «Comprar» empieza de nuevo.'), { statusCode: 409 });
   await db.tx(async q => {
     await q('delete from pedido_lineas where pedido_id = $1', [p.id]);
     for (const l of lineas) if (l.cantidad > 0) await q('insert into pedido_lineas (pedido_id, codigo, cantidad, origen, reparto, disponible, tocadas) values ($1,$2,$3,$4,$5,$6,$7)',
@@ -398,10 +410,13 @@ export async function cargasEnEspera(db: Db): Promise<CargaEnEspera[]> {
 }
 /** La pone como la carga en uso: pasa a ser la más nueva y la que había queda en el histórico. */
 export async function colocarCarga(db: Db, id: number) {
-  const [c] = await db.q<{ modulo: Modulo }>('update cargas set colocada = true, creado = now() where id = $1 and not colocada returning modulo', [id]);
-  if (!c) throw Object.assign(new Error('Esa carga ya se colocó o ya no existe.'), { statusCode: 404 });
-  await db.q('insert into eventos (tipo, modulo, detalle) values ($1,$2,$3)', ['carga_colocada', c.modulo, JSON.stringify({ id })]);
-  return c.modulo;
+  return db.tx(async q => {
+    const [c] = await q<{ modulo: Modulo }>('update cargas set colocada = true, creado = now() where id = $1 and not colocada returning modulo', [id]);
+    if (!c) throw Object.assign(new Error('Esa carga ya se colocó o ya no existe.'), { statusCode: 404 });
+    await q('insert into eventos (tipo, modulo, detalle) values ($1,$2,$3)', ['carga_colocada', c.modulo, JSON.stringify({ id })]);
+    await vaciarPedidoActual(q, c.modulo);
+    return c.modulo;
+  });
 }
 export async function descartarCarga(db: Db, id: number) {
   await db.q('delete from cargas where id = $1 and not colocada', [id]);
@@ -537,7 +552,7 @@ export async function reprocesar(db: Db, id: number) {
   const [c] = await db.q<{ modulo: Modulo; desde: string | null; hasta: string | null; dias: number; nombre_ventas: string; nombre_existencia: string; archivo_ventas: Uint8Array; archivo_existencia: Uint8Array; resumen: { revision?: Record<string, boolean> | null } }>(
     'select modulo, desde::text as desde, hasta::text as hasta, dias, nombre_ventas, nombre_existencia, archivo_ventas, archivo_existencia, resumen from cargas where id = $1', [id]);
   if (!c) throw Object.assign(new Error('Carga no encontrada'), { statusCode: 404 });
-  return guardarCarga(db, { modulo: c.modulo, desde: c.desde, hasta: c.hasta, dias: c.dias, revision: c.resumen?.revision ?? null,
+  return guardarCarga(db, { modulo: c.modulo, desde: c.desde, hasta: c.hasta, dias: c.dias, revision: c.resumen?.revision ?? null, conservarPedido: true,
     ventas: { nombre: c.nombre_ventas, datos: new Uint8Array(c.archivo_ventas) }, existencia: { nombre: c.nombre_existencia, datos: new Uint8Array(c.archivo_existencia) } });
 }
 

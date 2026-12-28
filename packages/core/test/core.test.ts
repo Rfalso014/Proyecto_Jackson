@@ -169,6 +169,13 @@ describe('descontinuados y parados', () => {
     expect(calcModelo(ctx, g).sugerido).toBeGreaterThan(0);
     expect(necesitaTraslado(ctx, g, {})).toBe(true);
     expect(necesitaTraslado(ctx, g, { '9': { cantidad: 10 } })).toBe(false);
+    // Claro: con todo disponible no hace falta mover; si tiene menos (o nada), vuelve a salir
+    expect(necesitaTraslado(ctx, g, { '9': { cantidad: 10, disponible: 10 } })).toBe(false);
+    expect(necesitaTraslado(ctx, g, { '9': { cantidad: 10, disponible: 6 } })).toBe(true);
+    expect(necesitaTraslado(ctx, g, { '9': { cantidad: 10, disponible: 0 } })).toBe(true);
+    // lo que sobra de un color no tapa lo que falta de otro
+    const g2: Modelo = { ...g, variantes: [g.variantes[0], { ...g.variantes[0], codigo: '10', color: 'Azul' }] };
+    expect(necesitaTraslado(ctx, g2, { '9': { cantidad: 10, disponible: 4 }, '10': { cantidad: 5, disponible: 500 } })).toBe(true);
     expect(todosLosTraslados(ctx, [g], {}, true).length).toBe(todosLosTraslados(ctx, [g], {}, false).length);
   });
 

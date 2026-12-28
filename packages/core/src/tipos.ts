@@ -110,7 +110,7 @@ export interface LineaPedido {
 export interface Pedido {
   id: number | null;
   modulo: Modulo;
-  estado: 'borrador' | 'enviado';
+  estado: 'borrador' | 'enviado' | 'reemplazado';   // reemplazado: no se envió y se importaron hojas nuevas
   lineas: LineaPedido[];
   /** modelos marcados como revisados en este pedido */
   revisados?: string[];

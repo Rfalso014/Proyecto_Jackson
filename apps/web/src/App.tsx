@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { calcModelo, conCantidadesTraslado, conDecisionesParado, conPerfil, conSustitutos, crearFnRuta, todosLosTraslados } from '@baldera/core/calculo';
-import { MODULOS, type LineaPedido, type Modulo } from '@baldera/core/tipos';
+import { MODULOS, type LineaPedido, type Modulo, type Pedido } from '@baldera/core/tipos';
 import { cambioDeSesion } from './sesion.ts';
 import { api, type Sesion } from './api.ts';
 import { Ctx, type Estado, type Lineas } from './estado.ts';
@@ -93,27 +93,50 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
     if (soloLectura || revisadosRef.current.has(id) === valor) return;
     const n = new Set(revisadosRef.current); if (valor) n.add(id); else n.delete(id);
     revisadosRef.current = n; setRevisados(n);
+    qc.setQueryData<Pedido>(['pedido', modulo], p => p ? { ...p, revisados: [...n] } : p);
     api.revisado(modulo, id, valor).catch(e => aviso('No se pudo guardar “revisado”: ' + (e as Error).message, 'error'));
-  }, [modulo, aviso, soloLectura]);
+  }, [modulo, aviso, soloLectura, qc]);
   const cargadoDe = useRef<number | null>(null);
+  const lineasRef = useRef<Lineas>({});
+  const guardarT = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const porGuardar = useRef<{ modulo: Modulo; id: number; lineas: LineaPedido[] } | null>(null);
+  /** Guarda ya lo que espera (sin aguardar los 450 ms). */
+  const guardarYa = useCallback(async () => {
+    if (guardarT.current) { clearTimeout(guardarT.current); guardarT.current = null; }
+    const x = porGuardar.current; porGuardar.current = null;
+    if (!x) return;
+    try { await api.guardarPedido(x.modulo, x.lineas, x.id); }
+    catch (e) {
+      aviso('No se pudo guardar el pedido: ' + (e as Error).message, 'error');
+      void qc.invalidateQueries({ queryKey: ['pedido', x.modulo] });   // si se importaron hojas nuevas, el pedido ya es otro (vacío)
+      throw e;
+    }
+  }, [aviso, qc]);
+  // al cambiar de módulo: se guarda lo que faltaba y no se enseñan las cantidades del módulo anterior mientras carga el nuevo
+  useEffect(() => {
+    cargadoDe.current = null; lineasRef.current = {}; setLineasState({}); setRevisados(new Set());
+    return () => { guardarYa().catch(() => null); };
+  }, [modulo, guardarYa]);
   useEffect(() => {
     if (qPed.data && cargadoDe.current !== qPed.data.id) {
+      if (porGuardar.current?.modulo === modulo) { if (guardarT.current) clearTimeout(guardarT.current); guardarT.current = null; porGuardar.current = null; }   // era del pedido anterior
       cargadoDe.current = qPed.data.id;
-      setLineasState(Object.fromEntries(qPed.data.lineas.map(l => [l.codigo, l])));
+      lineasRef.current = Object.fromEntries(qPed.data.lineas.map(l => [l.codigo, l]));
+      setLineasState(lineasRef.current);
       setRevisados(new Set(qPed.data.revisados ?? []));
     }
-  }, [qPed.data]);
-  const guardarT = useRef<ReturnType<typeof setTimeout> | null>(null);
+  }, [qPed.data, modulo]);
   const setLineas = useCallback((f: (l: Lineas) => Lineas) => {
-    setLineasState(prev => {
-      const next = f(prev);
-      if (guardarT.current) clearTimeout(guardarT.current);
-      guardarT.current = setTimeout(() => {
-        api.guardarPedido(modulo, Object.values(next) as LineaPedido[]).catch(e => aviso('No se pudo guardar el pedido: ' + (e as Error).message, 'error'));
-      }, 450);
-      return next;
-    });
-  }, [modulo, aviso]);
+    const id = cargadoDe.current;
+    if (id == null) return;   // el pedido todavía está cargando: guardar ahora borraría lo que tiene
+    const next = f(lineasRef.current), lista = Object.values(next) as LineaPedido[];
+    lineasRef.current = next; setLineasState(next);
+    // lo guardado en memoria va al día: si no, al volver a este módulo salían las cantidades viejas
+    qc.setQueryData<Pedido>(['pedido', modulo], p => p && p.id === id ? { ...p, lineas: lista } : p);
+    porGuardar.current = { modulo, id, lineas: lista };
+    if (guardarT.current) clearTimeout(guardarT.current);
+    guardarT.current = setTimeout(() => { guardarYa().catch(() => null); }, 450);
+  }, [modulo, qc, guardarYa]);
 
   const an = qAn.data;
   // «Limpiar» (en Importar a mano): las pantallas quedan en blanco hasta importar hojas nuevas; el Histórico no se limpia
@@ -141,7 +164,7 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
   const pedirCorreo = async () => {
     if (soloLectura) return;
     if (!estado?.pedidoId || !totalPed) return aviso('El pedido está vacío', 'warning');
-    try { if (guardarT.current) { clearTimeout(guardarT.current); await api.guardarPedido(modulo, Object.values(lineas)); } setCorreo(await api.correo(modulo, estado.pedidoId, cob)); setExcelCorreo(null); setVentana('correo'); }
+    try { await guardarYa(); setCorreo(await api.correo(modulo, estado.pedidoId, cob)); setExcelCorreo(null); setVentana('correo'); }
     catch (e) { aviso((e as Error).message, 'error'); }
   };
   const cerrarPedido = async () => {
@@ -152,6 +175,7 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
       const d = await qc.fetchQuery({ queryKey: ['precios', modulo], queryFn: () => api.precios(modulo), staleTime: 60_000 });
       precios = preciosDePedido(d, an?.modelos ?? [], Object.keys(lineas));
     } catch { /* sin precios de suplidores: se cierra igual */ }
+    try { await guardarYa(); } catch { return; }   // lo último que escribiste también va en la compra
     await api.enviado(modulo, estado.pedidoId, cob, precios); cargadoDe.current = null;
     await qc.invalidateQueries({ queryKey: ['pedido', modulo] }); setVentana(null); aviso('Pedido cerrado. Empiezas uno nuevo.', 'success');
   };

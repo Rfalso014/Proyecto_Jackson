@@ -67,12 +67,13 @@ export function conDisponible(codigo: string, valor: string, L: Lineas): Lineas 
   const l = L[codigo]; if (!l) return L;
   return { ...L, [codigo]: { ...l, disponible: valor === '' ? null : Math.max(0, Math.round(Number(valor) || 0)) } };
 }
-/** Claro: lo que falta (pedido − lo que Claro tenía) por modelo; null si no se ha indicado. */
+/** Claro: lo que falta (pedido − lo que Claro tenía) por modelo; null si no se ha indicado.
+ *  Se cuenta color por color: lo que sobra de uno no tapa lo que falta de otro. */
 export function faltaClaro(g: Modelo, L: Lineas): { pedido: number; tiene: number; falta: number } | null {
   const ls = g.variantes.map(v => L[v.codigo]).filter(l => l && l.disponible != null);
   if (!ls.length) return null;
   const pedido = ls.reduce((a, l) => a + l.cantidad, 0), tiene = ls.reduce((a, l) => a + (l.disponible as number), 0);
-  return { pedido, tiene, falta: Math.max(0, pedido - tiene) };
+  return { pedido, tiene, falta: ls.reduce((a, l) => a + Math.max(0, l.cantidad - (l.disponible as number)), 0) };
 }
 /** Claro: el almacén puede ser distinto en cada color. */
 export function conOrigenVariante(codigo: string, origen: string, L: Lineas): Lineas {

@@ -236,9 +236,7 @@ export function necesitaTraslado(_ctx: Contexto, g: Modelo, lineas: Record<strin
   const ls = g.variantes.map(v => lineas[v.codigo]).filter(Boolean);
   const comprar = ls.reduce((a, l) => a + l.cantidad, 0);
   if (comprar <= 0) return true;
-  const conDisp = ls.filter(l => l.disponible != null);
-  if (conDisp.length && conDisp.reduce((a, l) => a + (l.disponible as number), 0) < conDisp.reduce((a, l) => a + l.cantidad, 0)) return true;
-  return false;
+  return ls.some(l => l.disponible != null && l.disponible < l.cantidad);   // color por color
 }
 
 /** Todos los traslados sugeridos, opcionalmente solo de lo que no se va a comprar y hasta cierto tiempo de viaje.

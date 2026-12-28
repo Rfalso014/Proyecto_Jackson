@@ -5,7 +5,7 @@ import { titulo } from '@baldera/core/colores';
 import { ALMACENES_CLARO, ITBIS, SUPLIDORES, origenPorDefecto, origenTexto } from '@baldera/core/pedido-ui';
 import type { Modelo } from '@baldera/core/tipos';
 import { api } from '../api.ts';
-import { conOrigen, conTotal, origenModelo, totalModelo, useEstado } from '../estado.ts';
+import { conDisponible, conOrigen, conTotal, faltaClaro, origenModelo, totalModelo, useEstado } from '../estado.ts';
 import { pesos, ponerItbis, useCostosClaro } from '../costos.ts';
 import { Ayuda, BadgeEstatus, BadgePrio, Ico } from './ui.tsx';
 import { PopFiltro, describirFiltro, filtroActivo, pasaFiltro, type FiltroCol, type Valor } from './FiltroColumna.tsx';
@@ -25,17 +25,17 @@ const RAPIDOS: Record<string, (c: Calculo, g: Modelo, t: number, r: boolean) => 
 };
 
 /* Columnas que se pueden ordenar y filtrar con el ▾ (como en el HTML de Jackson) */
-type Col = 'nombre' | 'v' | 'e' | 'prioridad' | 'estatus' | 'sugerido' | 'precio' | 'comprar' | 'origen' | 'desc' | 'revisado';
-const NUMERICAS = new Set<Col>(['v', 'e', 'sugerido', 'precio', 'comprar']);
+type Col = 'nombre' | 'v' | 'e' | 'prioridad' | 'estatus' | 'sugerido' | 'precio' | 'comprar' | 'disp' | 'origen' | 'desc' | 'revisado';
+const NUMERICAS = new Set<Col>(['v', 'e', 'sugerido', 'precio', 'comprar', 'disp']);
 const ORDEN_PRIO = { Urge: 0, Pronto: 1, Baja: 2 } as const;
 const ORDEN_EST = { Quiebre: 0, Reponer: 1, Saludable: 2, Sobrestock: 3, 'Sin mov.': 4, Agotado: 5 } as const;
 
-export function SelectorOrigen({ g, tam = 'select-sm' }: { g: Modelo; tam?: string }) {
+export function SelectorOrigen({ g, tam = 'select-sm', ancho = 'w-32' }: { g: Modelo; tam?: string; ancho?: string }) {
   const { modulo, lineas, setLineas } = useEstado();
   const val = origenModelo(g, lineas, origenPorDefecto(modulo));
   const ops = modulo === 'claro' ? Object.entries(ALMACENES_CLARO) : SUPLIDORES.map(s => [s, s] as const);
   return (
-    <select className={`select ${tam} w-32 editable`} value={val} onClick={e => e.stopPropagation()} onChange={e => setLineas(L => conOrigen(g, e.target.value, L))}
+    <select className={`select ${tam} ${ancho} editable`} value={val} onClick={e => e.stopPropagation()} onChange={e => setLineas(L => conOrigen(g, e.target.value, L))}
       aria-label={modulo === 'claro' ? 'Almacén Claro' : 'Suplidor'}>
       {ops.map(([k, t]) => <option key={k} value={k}>{t}</option>)}
     </select>
@@ -62,9 +62,9 @@ export function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBu
   const [abierto, setAbierto] = useState<{ col: Col; ancla: DOMRect } | null>(null);
   const cerrar = useCallback(() => setAbierto(null), []);
   const usaDesc = modulo !== 'claro';   // en Claro no se marcan descontinuados (igual que en el v34)
-  // Claro: precio de cada equipo (costo de la lista del ERP) y total de la compra; sin la columna «Rev.» (lo comprado ya se ve en rojo)
+  // Claro: precio de cada equipo (costo de la lista del ERP), total de la compra y lo que Claro tiene disponible
   const cc = useCostosClaro(modulo);
-  const usaRev = modulo !== 'claro';
+  const usaDisp = modulo === 'claro';
   /** Precio del modelo: el de cada color (pueden ser distintos). min/max null si la lista no trae ninguno. */
   const precioModelo = useCallback((g: Modelo) => {
     const ps = g.variantes.map(v => cc.precio(v.codigo)).filter((p): p is number => p != null);
@@ -89,9 +89,9 @@ export function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBu
     return { vencidos, porVencer, detalle: [...tiendas].sort((a, b) => b[1] - a[1]).map(([t, n]) => `${corto(t)} ${n}`).join(' · ') };
   }, [venc.porCodigo, ctx.tiendas]);
   const conVencer = useMemo(() => modelos.filter(({ g }) => vencerDe(g)), [modelos, vencerDe]);
-  const rapido = (rapidoR === 'Por vencer' && !conVencer.length) || (rapidoR === 'Sin revisar' && !usaRev) ? 'Todos' : rapidoR;   // en otro módulo sin equipos por vencer vuelve a «Todos»
-  const rapidos = [...Object.keys(RAPIDOS).filter(k => usaRev || k !== 'Sin revisar'), ...(modulo === 'claro' ? ['Por vencer'] : [])];   // solo en Claro (consignación, regla de los 45 días); sin equipos así queda apagado y dice por qué
-  const TITULOS: Record<Col, string> = { nombre: 'Modelo', v: 'V', e: 'S', prioridad: 'Prioridad', estatus: 'Estatus', sugerido: 'Sugerido', precio: 'Precio', comprar: 'Comprar', origen: modulo === 'claro' ? 'Almacén Claro' : 'Suplidor', desc: 'Desc.', revisado: 'Rev.' };
+  const rapido = rapidoR === 'Por vencer' && !conVencer.length ? 'Todos' : rapidoR;   // en otro módulo sin equipos por vencer vuelve a «Todos»
+  const rapidos = [...Object.keys(RAPIDOS), ...(modulo === 'claro' ? ['Por vencer'] : [])];   // solo en Claro (consignación, regla de los 45 días); sin equipos así queda apagado y dice por qué
+  const TITULOS: Record<Col, string> = { nombre: 'Modelo', v: 'V', e: 'S', prioridad: 'Prioridad', estatus: 'Estatus', sugerido: 'Sugerido', precio: 'Precio', comprar: 'Comprar', disp: 'Disp. Claro', origen: modulo === 'claro' ? 'Almacén Claro' : 'Suplidor', desc: 'Desc.', revisado: 'Rev.' };
 
   /** Lo que muestra (d) y el número para ordenar o comparar (n) de cada columna. */
   const valor = useCallback((col: Col, { g, c }: { g: Modelo; c: Calculo }): Valor => {
@@ -105,6 +105,7 @@ export function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBu
       case 'sugerido': return { d: c.sugerido ? String(c.sugerido) : '—', n: c.sugerido };
       case 'precio': { const p = precioModelo(g); return { d: p.min == null ? 'Sin precio' : pesos(p.min), n: p.min ?? 0 }; }
       case 'comprar': return { d: t ? String(t) : '(vacío)', n: t };
+      case 'disp': { const f = faltaClaro(g, lineas); return { d: f ? String(f.tiene) : '(vacío)', n: f ? f.tiene : -1 }; }
       case 'origen': return { d: t ? origenTexto(modulo, origenModelo(g, lineas, defecto)) : '(vacío)', n: 0 };
       case 'desc': return { d: g.descontinuado ? 'Descontinuado' : 'Activo', n: g.descontinuado ? 1 : 0 };
       case 'revisado': return { d: revisados.has(g.id) ? 'Revisado' : 'Sin revisar', n: revisados.has(g.id) ? 1 : 0 };
@@ -209,10 +210,10 @@ export function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBu
                 <button className={`btn btn-xs join-item ${!cc.itbis ? 'btn-neutral' : ''}`} aria-pressed={!cc.itbis} onClick={() => ponerItbis(false)}>sin ITBIS</button>
               </div>
             </div>}
-            {usaRev && <div className="ml-auto flex items-center gap-2 text-xs" title="Modelos que ya miraste en este pedido">
+            <div className={`${cc.usa ? '' : 'ml-auto '}flex items-center gap-2 text-xs`} title="Modelos que ya miraste en este pedido">
               <span className="opacity-70"><b className="num">{modelos.filter(m => revisados.has(m.g.id)).length}</b> de {modelos.length} revisados</span>
               <div className="w-28 h-1.5 rounded-full bg-base-300 overflow-hidden"><i className="block h-full bg-success transition-[width] duration-500" style={{ width: `${modelos.length ? modelos.filter(m => revisados.has(m.g.id)).length / modelos.length * 100 : 0}%` }} /></div>
-            </div>}
+            </div>
           </div>
           {activos.length > 0 && <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs opacity-60 mr-1">Filtros puestos:</span>
@@ -221,19 +222,19 @@ export function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBu
           </div>}
         </div>
         <div className="overflow-x-auto fino">
-        <table className="table [&_th]:px-1.5 [&_td]:px-1.5 [&_th]:text-xs [&_th]:whitespace-nowrap">
+        <table className={`table [&_th]:text-xs [&_th]:whitespace-nowrap ${usaDisp ? '[&_th]:px-1 [&_td]:px-1' : '[&_th]:px-1.5 [&_td]:px-1.5'}`}>
           <thead><tr>
             <Th k="nombre" /><Th k="v" alinear="right"><Ayuda k="V">V</Ayuda></Th><Th k="e" alinear="right"><Ayuda k="S">S</Ayuda></Th>
             <Th k="prioridad"><Ayuda k="prioridad">Prioridad</Ayuda></Th><Th k="estatus"><Ayuda k="estatus">Estatus</Ayuda></Th>
             <th><Ayuda k="tiendas">Tiendas</Ayuda></th><Th k="sugerido" alinear="right"><Ayuda k="sugerido">Sug.</Ayuda></Th>
             {cc.usa && <Th k="precio" alinear="right">Precio</Th>}
-            <Th k="comprar"><Ayuda k="comprar">Comprar</Ayuda></Th><Th k="origen"><Ayuda k="suplidor">{TITULOS.origen}</Ayuda></Th>
-            {usaDesc && <Th k="desc" alinear="center"><Ayuda k="descont" der>Desc.</Ayuda></Th>}{usaRev && <Th k="revisado" alinear="center"><Ayuda k="revisado" der>Rev.</Ayuda></Th>}</tr></thead>
+            <Th k="comprar"><Ayuda k="comprar">Comprar</Ayuda></Th>{usaDisp && <Th k="disp"><Ayuda k="disp">Disp.</Ayuda></Th>}<Th k="origen"><Ayuda k="suplidor">{usaDisp ? 'Almacén' : TITULOS.origen}</Ayuda></Th>
+            {usaDesc && <Th k="desc" alinear="center"><Ayuda k="descont" der>Desc.</Ayuda></Th>}<Th k="revisado" alinear="center"><Ayuda k="revisado" der>Rev.</Ayuda></Th></tr></thead>
           <tbody>
             {lista.map(({ g, c }) => {
               const t = totalModelo(g, lineas);
               return (
-                <tr key={g.id} className={`cursor-pointer hover:bg-base-200/60 ${t ? 'bg-primary/5 shadow-[inset_3px_0_0_var(--color-primary)]' : ''} ${usaRev && revisados.has(g.id) && !t ? 'opacity-70' : ''}`} onClick={() => abrirModelo(g.id)}>
+                <tr key={g.id} className={`cursor-pointer hover:bg-base-200/60 ${t ? 'bg-primary/5 shadow-[inset_3px_0_0_var(--color-primary)]' : ''} ${revisados.has(g.id) && !t ? 'opacity-70' : ''}`} onClick={() => abrirModelo(g.id)}>
                   <td>
                     <div className={`font-semibold ${g.descontinuado ? 'line-through decoration-1 opacity-60' : ''}`}>{titulo(g.nombre)}</div>
                     <div className="flex items-center gap-1.5 mt-1">
@@ -255,7 +256,7 @@ export function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBu
                     const tit = g.variantes.map(v => { const x = cc.costos?.[String(v.codigo).trim()]; return `${v.color}: ${x ? `${pesos(x.costo)} sin ITBIS · ${pesos(x.costo * (1 + ITBIS))} con ITBIS${x.fecha ? ` · costo del ${x.fecha}` : ''}` : 'no está en la lista de precios'}`; }).join('\n');
                     return <td className="text-right whitespace-nowrap" title={tit}>
                       {p.min == null ? <span className="text-xs opacity-50">{cc.cargando ? '…' : cc.hay ? 'sin precio' : '—'}</span>
-                        : <b className="num">{p.min === p.max ? pesos(p.min) : `${pesos(p.min)} – ${Math.round(p.max!).toLocaleString('es-DO')}`}</b>}
+                        : <b className="num">{pesos(p.min)}{p.min !== p.max && <><br />a {Math.round(p.max!).toLocaleString('es-DO')}</>}</b>}
                       {t > 0 && p.sub > 0 && <div className="text-[11px] font-bold text-primary num">× {t} = {pesos(p.sub)}{p.sinP ? ' + sin precio' : ''}</div>}
                     </td>; })()}
                   <td onClick={e => e.stopPropagation()}>
@@ -268,14 +269,23 @@ export function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBu
                     {c.sugerido > 0 && !t && <button className="btn btn-link btn-xs px-1 editable" onClick={() => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, c.sugerido, L, defecto)); }}>usar {c.sugerido}</button>}
                     {t > 0 && g.variantes.length > 1 && <div className="text-[11px] opacity-70 mt-1">{g.variantes.filter(v => lineas[v.codigo]).map(v => `${v.color} ${lineas[v.codigo].cantidad}`).join(' · ')}</div>}
                   </td>
-                  <td onClick={e => e.stopPropagation()}>{t > 0 ? <><SelectorOrigen g={g} />
+                  {usaDisp && <td onClick={e => e.stopPropagation()}>{t > 0 ? (() => {
+                    const pedidas = g.variantes.filter(v => (lineas[v.codigo]?.cantidad ?? 0) > 0), f = faltaClaro(g, lineas);
+                    return <div className="space-y-1">
+                      {pedidas.map(v => <label key={v.codigo} className="flex items-center gap-1.5" title={`Cuántas tiene Claro de ${v.color}. Vacío = no lo has preguntado o tiene todo.`}>
+                        {g.variantes.length > 1 && <span className="swatch shrink-0" style={{ background: v.hex }} />}
+                        <input type="number" min={0} className="input input-sm w-14 px-1 text-center num sin-flechas editable" placeholder="—" aria-label={`Disponible en Claro de ${titulo(g.nombre)} ${v.color}`}
+                          value={lineas[v.codigo]?.disponible ?? ''} onFocus={e => e.target.select()} onChange={e => { const n = e.target.value; setLineas(L => conDisponible(v.codigo, n, L)); }} /></label>)}
+                      {f && <div className={`text-[11px] whitespace-nowrap ${f.falta ? 'text-warning font-semibold' : 'text-success'}`}>{f.falta ? `${f.falta === 1 ? 'falta' : 'faltan'} ${f.falta}` : 'completo'}</div>}
+                    </div>; })() : <span className="text-xs opacity-40" title="Pon primero cuántas compras">—</span>}</td>}
+                  <td onClick={e => e.stopPropagation()}>{t > 0 ? <><SelectorOrigen g={g} ancho={usaDisp ? 'w-28 truncate' : 'w-32'} />
                     {new Set(g.variantes.filter(v => lineas[v.codigo]).map(v => lineas[v.codigo].origen)).size > 1 && <div className="text-[11px] text-info mt-1">varios almacenes · ver detalle</div>}</> : <span className="text-xs opacity-40">—</span>}</td>
                   {usaDesc && <td className="text-center" onClick={e => e.stopPropagation()}>
                     <input type="checkbox" className="checkbox checkbox-sm checkbox-warning editable" checked={g.descontinuado} onChange={() => descontinuar(g)}
                       title={g.descontinuado ? 'Descontinuado: no se sugiere comprar. Clic para quitarlo.' : 'Marcar como descontinuado (ya no viene)'} aria-label={`Descontinuado ${titulo(g.nombre)}`} /></td>}
-                  {usaRev && <td className="text-center" onClick={e => e.stopPropagation()}>
+                  <td className="text-center" onClick={e => e.stopPropagation()}>
                     <input type="checkbox" className="checkbox checkbox-sm checkbox-success editable" checked={revisados.has(g.id)} onChange={e => marcarRevisado(g.id, e.target.checked)}
-                      aria-label={`Revisado ${titulo(g.nombre)}`} title={revisados.has(g.id) ? 'Revisado en este pedido. Clic para quitarlo.' : 'Marcar como revisado'} /></td>}
+                      aria-label={`Revisado ${titulo(g.nombre)}`} title={revisados.has(g.id) ? 'Revisado en este pedido. Clic para quitarlo.' : 'Marcar como revisado'} /></td>
                 </tr>);
             })}
           </tbody>

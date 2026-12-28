@@ -32,7 +32,7 @@ export interface ResumenCarga { articulos: number; deOtroModulo?: number; deAcce
 
 export interface Ajustes { ultimaCarga: number | null; desconocidas: string[]; ignoradas: string[]; manual: { codigo: string; base: string }[]; descontinuados: string[] }
 export interface CargaListada { id: number; creado: string; desde: string | null; hasta: string | null; dias: number; nombre_ventas: string; nombre_existencia: string; resumen: ResumenCarga }
-export interface PedidoListado { id: number; estado: 'borrador' | 'enviado'; creado: string; actualizado: string; enviado: string | null; unidades: number; lineas: number }
+export interface PedidoListado { id: number; estado: Pedido['estado']; creado: string; actualizado: string; enviado: string | null; unidades: number; lineas: number }
 
 export interface EnvioHist { id: number; estado: 'borrador' | 'enviado'; fecha: string; lineas: { codigo: string; cantidad: number; reparto: Record<string, number> }[] }
 export interface VentasCarga { id: number; creado: string; desde: string | null; hasta: string | null; dias: number; total: number; porTienda: Record<string, number> }
@@ -145,7 +145,7 @@ export const api = {
   restaurar: (id: number) => pedir<{ nombre: string }>(`/api/precios/papelera/${id}/restaurar`, { method: 'POST', body: '{}' }),
   revisarPrecios: (m: Modulo) => pedir<{ id: number; estado: string; detalle: string; productos: number; cambios: { nuevos: number; subieron: number; bajaron: number } }[]>('/api/precios/revisar', { method: 'POST', body: JSON.stringify({ modulo: m }) }),
   pedido: (m: Modulo) => pedir<Pedido>(`/api/pedidos/actual?modulo=${m}`),
-  guardarPedido: (m: Modulo, lineas: LineaPedido[]) => pedir<Pedido>('/api/pedidos/actual', { method: 'PUT', body: JSON.stringify({ modulo: m, lineas }) }),
+  guardarPedido: (m: Modulo, lineas: LineaPedido[], id: number) => pedir<Pedido>('/api/pedidos/actual', { method: 'PUT', body: JSON.stringify({ modulo: m, lineas, id }) }),
   correo: (m: Modulo, id: number, cob: number) => pedir<{ asunto: string; cuerpo: string }>(`/api/pedidos/${id}/correo?modulo=${m}&cob=${cob}`, { method: 'POST', body: '{}' }),
   enviado: (m: Modulo, id: number, cob = 15, precios: Record<string, { fuente: string; precio: number }[]> = {}) => pedir<Pedido>(`/api/pedidos/${id}/enviado?modulo=${m}&cob=${cob}`, { method: 'POST', body: JSON.stringify({ precios }) }),
   registro: (limite = 400) => pedir<Registro>(`/api/registro?limite=${limite}`),

@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { abrir, type Db } from '../src/db.ts';
+import * as XLSX from 'xlsx';
 import { copiarBase } from '../src/copiar-base.ts';
 import { sugerenciasDeAceptados } from '@baldera/core/luis';
 import * as D from '../src/datos.ts';
@@ -271,3 +272,55 @@ describe('WhatsApp: números y fotos', () => {
   });
 });
 
+describe('«Comprar» empieza vacío con cada importación', () => {
+  const xls = (filas: unknown[][]) => { const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(filas), 'H'); return new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })); };
+  const linea = (codigo: string, cantidad: number) => ({ codigo, cantidad, origen: 'virella', reparto: null, disponible: 3, tocadas: null });
+  const cargar = async (modulo: 'claro' | 'ep', extra: Partial<D.NuevaCarga> = {}) => {
+    const t = (await D.tiendas(db)).find(x => x.activa && !x.especial && x.zona !== 'Almacén')!;
+    const hoja = (n: number) => ({ nombre: 'h.xlsx', datos: xls([['Codigo', 'Articulo', t.erp, 'Total'], ['7099001', 'EQUIPO DE PRUEBA NEGRO', n, n]]) });
+    return D.guardarCarga(db, { modulo, desde: '2026-12-01', hasta: '2026-12-15', dias: 15, ventas: hoja(5), existencia: hoja(2), ...extra });
+  };
+  const lineas = async (m: 'claro' | 'ep') => (await D.pedidoActual(db, m)).lineas.length;
+
+  it('se vacía solo el módulo importado, y lo que había queda guardado como «reemplazado»', async () => {
+    await db.q('delete from pedidos');
+    const viejo = await D.guardarLineas(db, 'claro', [linea('7099001', 100)]);
+    await D.marcarRevisado(db, 'claro', 'EQUIPO', true);
+    await D.guardarLineas(db, 'ep', [linea('EP001', 4)]);
+    await cargar('claro');
+    const nuevo = await D.pedidoActual(db, 'claro');
+    expect(nuevo.id).not.toBe(viejo.id);
+    expect(nuevo.lineas).toEqual([]); expect(nuevo.revisados).toEqual([]);
+    expect(await lineas('ep')).toBe(1);
+    const guardado = await D.leerPedido(db, viejo.id!, 'claro');
+    expect(guardado.estado).toBe('reemplazado'); expect(guardado.lineas[0]).toMatchObject({ cantidad: 100, disponible: 3 });
+    expect((await D.historicoEnvios(db, 'claro', 15)).map(x => x.id)).not.toContain(viejo.id);
+  });
+
+  it('una pestaña vieja no puede volver a llenarlo', async () => {
+    const viejo = await D.guardarLineas(db, 'claro', [linea('7099001', 8)]);
+    await cargar('claro');
+    await expect(D.guardarLineas(db, 'claro', [linea('7099001', 8)], viejo.id!)).rejects.toMatchObject({ statusCode: 409 });
+    expect(await lineas('claro')).toBe(0);
+    const actual = await D.pedidoActual(db, 'claro');
+    await D.guardarLineas(db, 'claro', [linea('7099001', 2)], actual.id!);
+    expect(await lineas('claro')).toBe(1);
+  });
+
+  it('lo que baja el bot no vacía nada hasta que se pone en uso; volver a leer las mismas hojas tampoco', async () => {
+    const r = await cargar('claro', { colocada: false });
+    expect(r.colocada).toBe(false); expect(await lineas('claro')).toBe(1);
+    await D.colocarCarga(db, r.id);
+    expect(await lineas('claro')).toBe(0);
+    await D.guardarLineas(db, 'claro', [linea('7099001', 6)]);
+    await D.reprocesar(db, r.id);
+    expect(await lineas('claro')).toBe(1);
+  });
+
+  it('un pedido enviado no se toca al importar', async () => {
+    const p = await D.pedidoActual(db, 'claro');
+    await D.marcarEnviado(db, 'claro', p.id!, 15);
+    await cargar('claro');
+    expect((await D.leerPedido(db, p.id!, 'claro')).estado).toBe('enviado');
+  });
+});

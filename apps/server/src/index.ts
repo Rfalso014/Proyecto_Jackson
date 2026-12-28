@@ -256,15 +256,17 @@ app.put('/api/grupos', async req => {
 
 app.get('/api/pedidos/actual', async req => D.pedidoActual(db, modulo((req.query as Record<string, string>).modulo)));
 app.put('/api/pedidos/actual', async req => {
-  const b = req.body as { modulo: string; lineas: LineaPedido[] };
+  const b = req.body as { modulo: string; lineas: LineaPedido[]; id?: number };
   if (!Array.isArray(b.lineas) || b.lineas.length > 2000) throw Object.assign(new Error('Líneas inválidas'), { statusCode: 400 });
+  // una pestaña abierta desde antes de actualizar la app no dice de qué pedido habla: podría traer las cantidades viejas
+  if (!Number.isInteger(b.id)) throw Object.assign(new Error('la app se actualizó. Recarga la página (Ctrl + F5) y vuelve a escribirlo.'), { statusCode: 409 });
   const lineas = b.lineas.map(l => ({
     codigo: codigoDe(l?.codigo), cantidad: Math.max(0, Math.round(Number(l.cantidad) || 0)), origen: String(l.origen || ''),
     reparto: l.reparto && typeof l.reparto === 'object' ? Object.fromEntries(Object.entries(l.reparto).map(([k, v]) => [String(Number(k)), Math.max(0, Math.round(Number(v) || 0))])) : null,
     disponible: l.disponible == null || l.disponible === ('' as unknown) ? null : Math.max(0, Math.round(Number(l.disponible) || 0)),
     tocadas: Array.isArray(l.tocadas) ? [...new Set(l.tocadas.map(x => String(Number(x))).filter(x => x !== 'NaN'))].slice(0, 500) : null,
   }));
-  return D.guardarLineas(db, modulo(b.modulo), lineas);
+  return D.guardarLineas(db, modulo(b.modulo), lineas, b.id);
 });
 
 async function paraPedido(q: Record<string, string>, id: number) {
