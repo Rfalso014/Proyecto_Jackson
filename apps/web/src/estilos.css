@@ -72,7 +72,7 @@ html, body { font-feature-settings: "tnum" 1; }
 .est { display: inline-flex; align-items: center; gap: .35rem; font-size: .72rem; font-weight: 600; padding: .15rem .55rem; border-radius: 999px; white-space: nowrap; }
 .est::before { content: ""; width: .45rem; height: .45rem; border-radius: 50%; background: currentColor; }
 
-.velo { position: fixed; inset: 0; background: rgb(0 0 0 / .55); backdrop-filter: blur(6px); z-index: 50; animation: aparece .2s ease; }
+.velo { position: fixed; inset: 0; background: rgb(0 0 0 / .72); z-index: 50; animation: aparece .2s ease; }
 .capa { animation: sube .24s cubic-bezier(.2, .8, .2, 1); }
 @keyframes aparece { from { opacity: 0 } }
 @keyframes sube { from { opacity: 0; transform: translateY(18px) scale(.99) } }
@@ -198,7 +198,7 @@ h1 .grad-text { background: none; color: inherit; }
 
 /* barra del pedido: flota abajo, solo en Comprar */
 .pedido-bar { position: fixed; bottom: 14px; right: 24px; left: calc(var(--ancho-menu, 244px) + 24px); z-index: 20; display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 14px;
-  border-radius: 18px; background: color-mix(in oklab, var(--color-base-100) 88%, transparent); backdrop-filter: blur(14px); box-shadow: var(--sombra), 0 0 0 1px var(--color-base-300); }
+  border-radius: 18px; background: color-mix(in oklab, var(--color-base-100) 97%, transparent); box-shadow: var(--sombra), 0 0 0 1px var(--color-base-300); }
 body:has(.lateral.corto) { --ancho-menu: 86px; }
 @keyframes dona { from { stroke-dasharray: 0 var(--c) } }
 .dona-tramo { animation: dona .9s cubic-bezier(.2, .8, .2, 1) both; }

@@ -1,7 +1,7 @@
 /* Traslados › Ruta: en qué orden pasar por las tiendas para recoger y dejar los equipos.
    Entra lo que tú pones: lo que compras (sale del almacén según el reparto) y lo que aceptaste en «Mover». Ninguna sugerencia.
    El orden lo calcula planearRuta (core/ruta.ts) con las distancias por carretera entre tiendas. */
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { ItemRuta } from '@baldera/core/luis';
 import { claveTraslado, fmt, fmtKm, fmtMin, type Traslado } from '@baldera/core/calculo';
@@ -9,8 +9,11 @@ import { NOMBRE_ZONA, planearRuta, zonaDeEncargo, type PlanRuta, type ZonaRuta }
 import { type Contexto, type Modulo, type Tienda } from '@baldera/core/tipos';
 import { api } from '../api.ts';
 import { useEstado } from '../estado.ts';
-import { MapaRecorrido, type PuntoRecorrido } from './MapaRuta.tsx';
+import type { PuntoRecorrido } from './MapaRuta.tsx';
 import { Ico } from './ui.tsx';
+
+// el mapa pesa más que toda la app: se descarga la primera vez que se ve un recorrido
+const MapaRecorrido = lazy(() => import('./MapaRuta.tsx').then(m => ({ default: m.MapaRecorrido })));
 
 /** Algo que se lleva en la ruta (de cualquiera de los tres módulos): un traslado entre tiendas, una entrega del pedido
  *  (del almacén a una tienda) o un equipo por vencer que se devuelve a una oficina de Claro (dev: uno por IMEI). */
@@ -287,7 +290,8 @@ export function RutaTraslados({ hecho, luis }: { hecho?: (m: Traslado) => boolea
               <button className="btn btn-sm btn-ghost btn-square" aria-label="Parada siguiente" disabled={sel != null && sel >= pasos.length} onClick={() => elegir(sel == null ? 1 : sel + 1, true)}>›</button>
               {sel != null && <button className="btn btn-xs btn-ghost" onClick={() => elegir(null)}>Ver toda</button>}
             </div>)}
-          {recorrido.length > 0 && <MapaRecorrido puntos={puntosMapa} sel={sel} onSel={n => elegir(n, true)} />}
+          {recorrido.length > 0 && <Suspense fallback={<div className="h-[26rem] rounded-box border border-base-300 grid place-items-center"><span className="loading loading-spinner" /></div>}>
+            <MapaRecorrido puntos={puntosMapa} sel={sel} onSel={n => elegir(n, true)} /></Suspense>}
           {recorrido.length > 0 && (
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs opacity-70 px-1">
               <span className="flex items-center gap-1.5"><span className="w-5 h-5 rounded-full border-2 border-base-content bg-base-100 grid place-items-center text-[10px] font-bold">A</span>salida / llegada</span>

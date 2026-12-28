@@ -188,12 +188,16 @@ export function preciosDePedido(datos: DatosPrecios | undefined, modelos: Modelo
   return out;
 }
 /** Precios de suplidores de un modelo de Compra (se une por código de artículo con la lista del ERP). */
-export function preciosDeModelo(datos: DatosPrecios | undefined, g: Modelo) {
-  if (!datos) return [];
-  const { porEquipo } = resolverPrecios(datos);
+export function preciosDeModelo(datos: DatosPrecios | undefined, g: Modelo) { return comparacionDeModelo(datos, g).precios; }
+/** Lo mismo que su fila en la comparativa: tu precio (o costo, en Accesorios; 0 = la lista no lo trae) y el de cada suplidor, del más barato al más caro. */
+export function comparacionDeModelo(datos: DatosPrecios | undefined, g: Modelo) {
+  if (!datos) return { mio: 0, precios: [] };
+  const { porEquipo, equipos } = resolverPrecios(datos);
   const codigos = new Set(g.variantes.map(v => v.codigo));
   const bases = new Set(datos.erp.filter(a => codigos.has(a.codigo)).map(a => a.base));
-  return mejoresPorFuente([...bases].flatMap(b => porEquipo.get(b) ?? [])).map(c => ({ fuente: c.fuente, item: c.item }));
+  const mios = equipos.filter(e => bases.has(e.id) && e.precio > 0).map(e => e.precio);
+  return { mio: mios.length ? Math.min(...mios) : 0,
+    precios: mejoresPorFuente([...bases].flatMap(b => porEquipo.get(b) ?? [])).map(c => ({ fuente: c.fuente, item: c.item })) };
 }
 
 export function Precios() {

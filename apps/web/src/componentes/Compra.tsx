@@ -1,11 +1,11 @@
-import { useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ESTADO_HEX, ESTADO_TXT, fmt, type Calculo } from '@baldera/core/calculo';
 import { titulo } from '@baldera/core/colores';
 import { ALMACENES_CLARO, ITBIS, origenPorDefecto, origenTexto, suplidoresDe } from '@baldera/core/pedido-ui';
-import type { Modelo } from '@baldera/core/tipos';
+import type { Contexto, Modelo, Modulo } from '@baldera/core/tipos';
 import { api } from '../api.ts';
-import { conDisponible, conOrigen, conTotal, faltaClaro, origenModelo, totalModelo, useEstado } from '../estado.ts';
+import { conDisponible, conOrigen, conTotal, faltaClaro, origenModelo, totalModelo, useEstado, type Lineas } from '../estado.ts';
 import { pesos, ponerItbis, useCostosClaro } from '../costos.ts';
 import { Ayuda, BadgeEstatus, BadgePrio, Ico } from './ui.tsx';
 import { PopFiltro, describirFiltro, filtroActivo, pasaFiltro, type FiltroCol, type Valor } from './FiltroColumna.tsx';
@@ -46,16 +46,93 @@ export function SelectorOrigen({ g, tam = 'select-sm', ancho = 'w-32' }: { g: Mo
 
 function MiniTiendas({ c }: { c: Calculo }) {
   return (
-    <div className="flex items-end gap-[2px] h-7" aria-hidden>
-      {c.porTienda.filter(x => x.t.lat != null && !x.t.especial).map((x, k) => (
-        <span key={x.i} title={`${x.t.corto}: V ${x.v} · S ${x.e} · ${ESTADO_TXT[x.estado]}`} className="w-1.5 rounded-sm crece-y"
-          style={{ height: Math.max(3, Math.min(28, 4 + x.v / Math.max(1, c.v) * 120)), background: ESTADO_HEX[x.estado], animationDelay: `${k * 18}ms` }} />
+    <div className="flex items-end gap-[2px] h-7 crece-y" aria-hidden>
+      {c.porTienda.filter(x => x.t.lat != null && !x.t.especial).map(x => (
+        <span key={x.i} title={`${x.t.corto}: V ${x.v} · S ${x.e} · ${ESTADO_TXT[x.estado]}`} className="w-1.5 rounded-sm"
+          style={{ height: Math.max(3, Math.min(28, 4 + x.v / Math.max(1, c.v) * 120)), background: ESTADO_HEX[x.estado] }} />
       ))}
     </div>
   );
 }
 
-export function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBusqueda: (t: string) => void; irA: (v: string) => void }) {
+/** Precio del modelo: el de cada color (pueden ser distintos). min/max null si la lista no trae ninguno. */
+function precioModelo(g: Modelo, lineas: Lineas, precio: (codigo: string) => number | null) {
+  const ps = g.variantes.map(v => precio(v.codigo)).filter((p): p is number => p != null);
+  const sub = g.variantes.reduce((a, v) => a + (lineas[v.codigo]?.cantidad ?? 0) * (precio(v.codigo) ?? 0), 0);
+  const sinP = g.variantes.some(v => (lineas[v.codigo]?.cantidad ?? 0) > 0 && precio(v.codigo) == null);
+  return { min: ps.length ? Math.min(...ps) : null, max: ps.length ? Math.max(...ps) : null, sub, sinP };
+}
+
+interface PropsFila {
+  g: Modelo; c: Calculo; modulo: Modulo; ctx: Contexto; lineas: Lineas; revisado: boolean; vencer: { vencidos: number; porVencer: number; detalle: string } | null;
+  precio: (codigo: string) => number | null; costos: ReturnType<typeof useCostosClaro>['costos']; hayPrecios: boolean; cargandoPrecios: boolean;
+  setLineas: (f: (l: Lineas) => Lineas) => void; marcarRevisado: (id: string, valor?: boolean) => void; abrirModelo: (id: string) => void; descontinuar: (g: Modelo) => void;
+}
+/** Una fila solo se vuelve a dibujar si cambia algo suyo: del pedido se miran nada más las cantidades de sus colores. */
+const igualFila = (a: PropsFila, b: PropsFila) => (Object.keys(b) as (keyof PropsFila)[]).every(k => k === 'lineas' || a[k] === b[k])
+  && b.g.variantes.every(v => a.lineas[v.codigo] === b.lineas[v.codigo]);
+const Fila = memo(function Fila({ g, c, modulo, ctx, lineas, revisado, vencer, precio, costos, hayPrecios, cargandoPrecios, setLineas, marcarRevisado, abrirModelo, descontinuar }: PropsFila) {
+  const t = totalModelo(g, lineas), defecto = origenPorDefecto(modulo), usaDisp = modulo === 'claro', usaDesc = !usaDisp;
+  return (
+    <tr className={`cursor-pointer hover:bg-base-200/60 ${t ? 'bg-primary/5 shadow-[inset_3px_0_0_var(--color-primary)]' : ''} ${revisado && !t ? 'opacity-70' : ''}`} onClick={() => abrirModelo(g.id)}>
+      <td>
+        <div className={`font-semibold ${g.descontinuado ? 'line-through decoration-1 opacity-60' : ''}`}>{titulo(g.nombre)}</div>
+        <div className="flex items-center gap-1.5 mt-1">
+          {g.variantes.map(v => <span key={v.codigo} className="swatch" style={{ background: v.hex }} title={v.color} />)}
+          {g.descontinuado && <span className="badge badge-xs badge-warning">descontinuado</span>}
+          {(() => { const vz = vencer; return vz ? <span className={`badge badge-xs ${vz.vencidos ? 'badge-error' : 'badge-warning'}`}
+            title={`En consignación, según Luis: ${vz.vencidos} vencidos y ${vz.porVencer} por vencer en tienda. ${vz.detalle}`}>
+            {vz.vencidos ? `${vz.vencidos} ${vz.vencidos === 1 ? 'vencido' : 'vencidos'}` : ''}{vz.vencidos && vz.porVencer ? ' · ' : ''}{vz.porVencer ? `${vz.porVencer} por vencer` : ''}</span> : null; })()}
+          {c.grupo && <span className="badge badge-xs badge-secondary badge-outline" title={`Se compra junto con: ${c.grupo.miembros.filter(m => m.id !== g.id).map(m => titulo(m.nombre)).join(', ')}. Solo sugeriría ${c.grupo.sugInd}.`}>↔ {c.grupo.miembros.length - 1} sust.</span>}
+        </div>
+      </td>
+      <td className="text-right num">{fmt(c.v)}</td>
+      <td className="text-right num">{fmt(c.e)}</td>
+      <td><BadgePrio p={c.prioridad} /></td>
+      <td><BadgeEstatus e={c.estatus} /></td>
+      <td><MiniTiendas c={c} /></td>
+      <td className={`text-right num font-bold ${c.sugerido ? 'text-primary' : 'opacity-40'}`}>{c.sugerido || '—'}</td>
+      {usaDisp && (() => { const p = precioModelo(g, lineas, precio);
+        const tit = g.variantes.map(v => { const x = costos?.[String(v.codigo).trim()]; return `${v.color}: ${x ? `${pesos(x.costo)} sin ITBIS · ${pesos(x.costo * (1 + ITBIS))} con ITBIS${x.fecha ? ` · costo del ${x.fecha}` : ''}` : 'no está en la lista de precios'}`; }).join('\n');
+        return <td className="text-right whitespace-nowrap" title={tit}>
+          {p.min == null ? <span className="text-xs opacity-50">{cargandoPrecios ? '…' : hayPrecios ? 'sin precio' : '—'}</span>
+            : <b className="num">{pesos(p.min)}{p.min !== p.max && <><br />a {Math.round(p.max!).toLocaleString('es-DO')}</>}</b>}
+          {t > 0 && p.sub > 0 && <div className="text-[11px] font-bold text-primary num">× {t} = {pesos(p.sub)}{p.sinP ? ' + sin precio' : ''}</div>}
+        </td>; })()}
+      <td onClick={e => e.stopPropagation()}>
+        <div className="join">
+          <button className="btn btn-sm join-item editable" aria-label="Quitar uno" onClick={() => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, t - 1, L, defecto)); }}>−</button>
+          <input type="number" min={0} className="input input-sm join-item cant num editable" placeholder="0" aria-label={`Cantidad de ${titulo(g.nombre)}`}
+            value={t || ''} onFocus={e => e.target.select()} onChange={e => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, Number(e.target.value), L, defecto)); }} />
+          <button className="btn btn-sm join-item editable" aria-label="Agregar uno" onClick={() => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, t + 1, L, defecto)); }}>+</button>
+        </div>
+        {c.sugerido > 0 && !t && <button className="btn btn-link btn-xs px-1 editable" onClick={() => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, c.sugerido, L, defecto)); }}>usar {c.sugerido}</button>}
+        {t > 0 && g.variantes.length > 1 && <div className="text-[11px] opacity-70 mt-1">{g.variantes.filter(v => lineas[v.codigo]).map(v => `${v.color} ${lineas[v.codigo].cantidad}`).join(' · ')}</div>}
+      </td>
+      {usaDisp && <td onClick={e => e.stopPropagation()}>{t > 0 ? (() => {
+        const pedidas = g.variantes.filter(v => (lineas[v.codigo]?.cantidad ?? 0) > 0), f = faltaClaro(g, lineas);
+        return <div className="space-y-1">
+          {pedidas.map(v => <label key={v.codigo} className="flex items-center gap-1.5" title={`Cuántas tiene Claro de ${v.color}. Vacío = no lo has preguntado o tiene todo.`}>
+            {g.variantes.length > 1 && <span className="swatch shrink-0" style={{ background: v.hex }} />}
+            <input type="number" min={0} className="input input-sm w-14 px-1 text-center num sin-flechas editable" placeholder="—" aria-label={`Disponible en Claro de ${titulo(g.nombre)} ${v.color}`}
+              value={lineas[v.codigo]?.disponible ?? ''} onFocus={e => e.target.select()} onChange={e => { const n = e.target.value; setLineas(L => conDisponible(v.codigo, n, L)); }} /></label>)}
+          {f && <div className={`text-[11px] whitespace-nowrap ${f.falta ? 'text-warning font-semibold' : 'text-success'}`}>{f.falta ? `${f.falta === 1 ? 'falta' : 'faltan'} ${f.falta}` : 'completo'}</div>}
+        </div>; })() : <span className="text-xs opacity-40" title="Pon primero cuántas compras">—</span>}</td>}
+      <td onClick={e => e.stopPropagation()}>{t > 0 ? <><SelectorOrigen g={g} ancho={usaDisp ? 'w-28 truncate' : 'w-32'} />
+        {new Set(g.variantes.filter(v => lineas[v.codigo]).map(v => lineas[v.codigo].origen)).size > 1 && <div className="text-[11px] text-info mt-1">varios almacenes · ver detalle</div>}</> : <span className="text-xs opacity-40">—</span>}</td>
+      {usaDesc && <td className="text-center" onClick={e => e.stopPropagation()}>
+        <input type="checkbox" className="checkbox checkbox-sm checkbox-warning editable" checked={g.descontinuado} onChange={() => descontinuar(g)}
+          title={g.descontinuado ? 'Descontinuado: no se sugiere comprar. Clic para quitarlo.' : 'Marcar como descontinuado (ya no viene)'} aria-label={`Descontinuado ${titulo(g.nombre)}`} /></td>}
+      <td className="text-center" onClick={e => e.stopPropagation()}>
+        <input type="checkbox" className="checkbox checkbox-sm checkbox-success editable" checked={revisado} onChange={e => marcarRevisado(g.id, e.target.checked)}
+          aria-label={`Revisado ${titulo(g.nombre)}`} title={revisado ? 'Revisado en este pedido. Clic para quitarlo.' : 'Marcar como revisado'} /></td>
+    </tr>);
+}, igualFila);
+
+/** Filas que se dibujan al entrar; las demás se añaden solas al bajar (dibujar cientos de golpe trababa la pantalla). */
+const PRIMERAS = 40, MAS = 60;
+
+export const Compra = memo(function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBusqueda: (t: string) => void; irA: (v: string) => void }) {
   const { modulo, modelos, ctx, lineas, setLineas, abrirModelo, an, aviso, revisados, marcarRevisado, setCob } = useEstado();
   const qc = useQueryClient();
   const [rapidoR, setRapido] = useState('Todos');
@@ -67,13 +144,6 @@ export function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBu
   // Claro: precio de cada equipo (costo de la lista del ERP), total de la compra y lo que Claro tiene disponible
   const cc = useCostosClaro(modulo);
   const usaDisp = modulo === 'claro';
-  /** Precio del modelo: el de cada color (pueden ser distintos). min/max null si la lista no trae ninguno. */
-  const precioModelo = useCallback((g: Modelo) => {
-    const ps = g.variantes.map(v => cc.precio(v.codigo)).filter((p): p is number => p != null);
-    const sub = g.variantes.reduce((a, v) => a + (lineas[v.codigo]?.cantidad ?? 0) * (cc.precio(v.codigo) ?? 0), 0);
-    const sinP = g.variantes.some(v => (lineas[v.codigo]?.cantidad ?? 0) > 0 && cc.precio(v.codigo) == null);
-    return { min: ps.length ? Math.min(...ps) : null, max: ps.length ? Math.max(...ps) : null, sub, sinP };
-  }, [cc, lineas]);
   const defecto = origenPorDefecto(modulo);
   // equipos de este modelo que están vencidos o por vencer en alguna tienda (reporte de consignación de Luis)
   const venc = useVencimientosLuis();
@@ -90,7 +160,8 @@ export function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBu
     const corto = (erp: string) => ctx.tiendas.find(t => t.erp.toUpperCase() === erp.toUpperCase())?.corto ?? erp;
     return { vencidos, porVencer, detalle: [...tiendas].sort((a, b) => b[1] - a[1]).map(([t, n]) => `${corto(t)} ${n}`).join(' · ') };
   }, [venc.porCodigo, ctx.tiendas]);
-  const conVencer = useMemo(() => modelos.filter(({ g }) => vencerDe(g)), [modelos, vencerDe]);
+  const vencer = useMemo(() => new Map(modelos.map(({ g }) => [g.id, vencerDe(g)] as const)), [modelos, vencerDe]);
+  const conVencer = useMemo(() => modelos.filter(({ g }) => vencer.get(g.id)), [modelos, vencer]);
   const rapido = rapidoR === 'Por vencer' && !conVencer.length ? 'Todos' : rapidoR;   // en otro módulo sin equipos por vencer vuelve a «Todos»
   const rapidos = [...Object.keys(RAPIDOS), ...(modulo === 'claro' ? ['Por vencer'] : [])];   // solo en Claro (consignación, regla de los 45 días); sin equipos así queda apagado y dice por qué
   const TITULOS: Record<Col, string> = { nombre: 'Modelo', v: 'V', e: 'S', prioridad: 'Prioridad', estatus: 'Estatus', sugerido: 'Sugerido', precio: 'Precio', comprar: 'Comprar', disp: 'Disp. Claro', origen: modulo === 'claro' ? 'Almacén Claro' : 'Suplidor', desc: 'Desc.', revisado: 'Rev.' };
@@ -105,14 +176,14 @@ export function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBu
       case 'prioridad': return { d: c.prioridad, n: ORDEN_PRIO[c.prioridad] };
       case 'estatus': return { d: c.estatus, n: ORDEN_EST[c.estatus] };
       case 'sugerido': return { d: c.sugerido ? String(c.sugerido) : '—', n: c.sugerido };
-      case 'precio': { const p = precioModelo(g); return { d: p.min == null ? 'Sin precio' : pesos(p.min), n: p.min ?? 0 }; }
+      case 'precio': { const p = precioModelo(g, lineas, cc.precio); return { d: p.min == null ? 'Sin precio' : pesos(p.min), n: p.min ?? 0 }; }
       case 'comprar': return { d: t ? String(t) : '(vacío)', n: t };
       case 'disp': { const f = faltaClaro(g, lineas); return { d: f ? String(f.tiene) : '(vacío)', n: f ? f.tiene : -1 }; }
       case 'origen': return { d: t ? origenTexto(modulo, origenModelo(g, lineas, defecto)) : '(vacío)', n: 0 };
       case 'desc': return { d: g.descontinuado ? 'Descontinuado' : 'Activo', n: g.descontinuado ? 1 : 0 };
       case 'revisado': return { d: revisados.has(g.id) ? 'Revisado' : 'Sin revisar', n: revisados.has(g.id) ? 1 : 0 };
     }
-  }, [lineas, revisados, modulo, defecto, precioModelo]);
+  }, [lineas, revisados, modulo, defecto, cc.precio]);
 
   // filas que pasan los chips rápidos y la búsqueda (sobre estas se aplican los filtros de columna)
   const base = useMemo(() => modelos.filter(({ g, c }) => (rapido === 'Por vencer' ? !!vencerDe(g) : (RAPIDOS[rapido] ?? RAPIDOS.Todos)(c, g, totalModelo(g, lineas), revisados.has(g.id)))
@@ -123,6 +194,20 @@ export function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBu
     const { col, dir } = orden, num = NUMERICAS.has(col) || col === 'prioridad' || col === 'estatus' || col === 'desc' || col === 'revisado';
     return L.slice().sort((a, b) => { const va = valor(col, a), vb = valor(col, b); return dir * (num ? va.n - vb.n : va.d.localeCompare(vb.d, 'es')) || b.c.v - a.c.v; });
   }, [base, pasaTodo, orden, valor]);
+  // se empieza por las primeras filas y al acercarse al final se añaden más; con otro filtro, orden o módulo se vuelve al principio
+  const [visibles, setVisibles] = useState(PRIMERAS);
+  const [visto, setVisto] = useState({ modulo, rapido, busqueda, filtros, orden });
+  if (visto.modulo !== modulo || visto.rapido !== rapido || visto.busqueda !== busqueda || visto.filtros !== filtros || visto.orden !== orden) {
+    setVisto({ modulo, rapido, busqueda, filtros, orden }); setVisibles(PRIMERAS);
+  }
+  const fondo = useRef<HTMLDivElement>(null);
+  const faltan = lista.length > visibles;
+  useEffect(() => {
+    if (!faltan || !fondo.current) return;
+    const o = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) setVisibles(n => n + MAS); }, { rootMargin: '1500px 0px' });
+    o.observe(fondo.current);
+    return () => o.disconnect();
+  }, [faltan, visibles]);
   const cambiarFiltro = (col: Col, f: FiltroCol | undefined) => setFiltros(x => { const n = { ...x }; if (f) n[col] = f; else delete n[col]; return n; });
 
   // filtros activos como chips: siempre visibles y con × para quitarlos
@@ -149,13 +234,13 @@ export function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBu
       </th>);
   };
 
-  const descontinuar = async (g: Modelo) => {
+  const descontinuar = useCallback(async (g: Modelo) => {
     try {
       for (const v of g.variantes) await api.descontinuar(modulo, v.codigo, !g.descontinuado);
       await qc.invalidateQueries({ queryKey: ['analisis'] });
       aviso(g.descontinuado ? `${titulo(g.nombre)}: ya no está descontinuado` : `${titulo(g.nombre)}: descontinuado, no se sugerirá comprar`, 'success');
     } catch (e) { aviso((e as Error).message, 'error'); }
-  };
+  }, [modulo, qc, aviso]);
 
   return (
     <main className="flex-1 px-6 pt-6 pb-28">
@@ -235,66 +320,12 @@ export function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBu
             <Th k="comprar"><Ayuda k="comprar">Comprar</Ayuda></Th>{usaDisp && <Th k="disp"><Ayuda k="disp">Disp.</Ayuda></Th>}<Th k="origen"><Ayuda k="suplidor">{usaDisp ? 'Almacén' : TITULOS.origen}</Ayuda></Th>
             {usaDesc && <Th k="desc" alinear="center"><Ayuda k="descont" der>Desc.</Ayuda></Th>}<Th k="revisado" alinear="center"><Ayuda k="revisado" der>Rev.</Ayuda></Th></tr></thead>
           <tbody>
-            {lista.map(({ g, c }) => {
-              const t = totalModelo(g, lineas);
-              return (
-                <tr key={g.id} className={`cursor-pointer hover:bg-base-200/60 ${t ? 'bg-primary/5 shadow-[inset_3px_0_0_var(--color-primary)]' : ''} ${revisados.has(g.id) && !t ? 'opacity-70' : ''}`} onClick={() => abrirModelo(g.id)}>
-                  <td>
-                    <div className={`font-semibold ${g.descontinuado ? 'line-through decoration-1 opacity-60' : ''}`}>{titulo(g.nombre)}</div>
-                    <div className="flex items-center gap-1.5 mt-1">
-                      {g.variantes.map(v => <span key={v.codigo} className="swatch" style={{ background: v.hex }} title={v.color} />)}
-                      {g.descontinuado && <span className="badge badge-xs badge-warning">descontinuado</span>}
-                      {(() => { const vz = vencerDe(g); return vz ? <span className={`badge badge-xs ${vz.vencidos ? 'badge-error' : 'badge-warning'}`}
-                        title={`En consignación, según Luis: ${vz.vencidos} vencidos y ${vz.porVencer} por vencer en tienda. ${vz.detalle}`}>
-                        {vz.vencidos ? `${vz.vencidos} ${vz.vencidos === 1 ? 'vencido' : 'vencidos'}` : ''}{vz.vencidos && vz.porVencer ? ' · ' : ''}{vz.porVencer ? `${vz.porVencer} por vencer` : ''}</span> : null; })()}
-                      {c.grupo && <span className="badge badge-xs badge-secondary badge-outline" title={`Se compra junto con: ${c.grupo.miembros.filter(m => m.id !== g.id).map(m => titulo(m.nombre)).join(', ')}. Solo sugeriría ${c.grupo.sugInd}.`}>↔ {c.grupo.miembros.length - 1} sust.</span>}
-                    </div>
-                  </td>
-                  <td className="text-right num">{fmt(c.v)}</td>
-                  <td className="text-right num">{fmt(c.e)}</td>
-                  <td><BadgePrio p={c.prioridad} /></td>
-                  <td><BadgeEstatus e={c.estatus} /></td>
-                  <td><MiniTiendas c={c} /></td>
-                  <td className={`text-right num font-bold ${c.sugerido ? 'text-primary' : 'opacity-40'}`}>{c.sugerido || '—'}</td>
-                  {cc.usa && (() => { const p = precioModelo(g);
-                    const tit = g.variantes.map(v => { const x = cc.costos?.[String(v.codigo).trim()]; return `${v.color}: ${x ? `${pesos(x.costo)} sin ITBIS · ${pesos(x.costo * (1 + ITBIS))} con ITBIS${x.fecha ? ` · costo del ${x.fecha}` : ''}` : 'no está en la lista de precios'}`; }).join('\n');
-                    return <td className="text-right whitespace-nowrap" title={tit}>
-                      {p.min == null ? <span className="text-xs opacity-50">{cc.cargando ? '…' : cc.hay ? 'sin precio' : '—'}</span>
-                        : <b className="num">{pesos(p.min)}{p.min !== p.max && <><br />a {Math.round(p.max!).toLocaleString('es-DO')}</>}</b>}
-                      {t > 0 && p.sub > 0 && <div className="text-[11px] font-bold text-primary num">× {t} = {pesos(p.sub)}{p.sinP ? ' + sin precio' : ''}</div>}
-                    </td>; })()}
-                  <td onClick={e => e.stopPropagation()}>
-                    <div className="join">
-                      <button className="btn btn-sm join-item editable" aria-label="Quitar uno" onClick={() => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, t - 1, L, defecto)); }}>−</button>
-                      <input type="number" min={0} className="input input-sm join-item cant num editable" placeholder="0" aria-label={`Cantidad de ${titulo(g.nombre)}`}
-                        value={t || ''} onFocus={e => e.target.select()} onChange={e => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, Number(e.target.value), L, defecto)); }} />
-                      <button className="btn btn-sm join-item editable" aria-label="Agregar uno" onClick={() => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, t + 1, L, defecto)); }}>+</button>
-                    </div>
-                    {c.sugerido > 0 && !t && <button className="btn btn-link btn-xs px-1 editable" onClick={() => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, c.sugerido, L, defecto)); }}>usar {c.sugerido}</button>}
-                    {t > 0 && g.variantes.length > 1 && <div className="text-[11px] opacity-70 mt-1">{g.variantes.filter(v => lineas[v.codigo]).map(v => `${v.color} ${lineas[v.codigo].cantidad}`).join(' · ')}</div>}
-                  </td>
-                  {usaDisp && <td onClick={e => e.stopPropagation()}>{t > 0 ? (() => {
-                    const pedidas = g.variantes.filter(v => (lineas[v.codigo]?.cantidad ?? 0) > 0), f = faltaClaro(g, lineas);
-                    return <div className="space-y-1">
-                      {pedidas.map(v => <label key={v.codigo} className="flex items-center gap-1.5" title={`Cuántas tiene Claro de ${v.color}. Vacío = no lo has preguntado o tiene todo.`}>
-                        {g.variantes.length > 1 && <span className="swatch shrink-0" style={{ background: v.hex }} />}
-                        <input type="number" min={0} className="input input-sm w-14 px-1 text-center num sin-flechas editable" placeholder="—" aria-label={`Disponible en Claro de ${titulo(g.nombre)} ${v.color}`}
-                          value={lineas[v.codigo]?.disponible ?? ''} onFocus={e => e.target.select()} onChange={e => { const n = e.target.value; setLineas(L => conDisponible(v.codigo, n, L)); }} /></label>)}
-                      {f && <div className={`text-[11px] whitespace-nowrap ${f.falta ? 'text-warning font-semibold' : 'text-success'}`}>{f.falta ? `${f.falta === 1 ? 'falta' : 'faltan'} ${f.falta}` : 'completo'}</div>}
-                    </div>; })() : <span className="text-xs opacity-40" title="Pon primero cuántas compras">—</span>}</td>}
-                  <td onClick={e => e.stopPropagation()}>{t > 0 ? <><SelectorOrigen g={g} ancho={usaDisp ? 'w-28 truncate' : 'w-32'} />
-                    {new Set(g.variantes.filter(v => lineas[v.codigo]).map(v => lineas[v.codigo].origen)).size > 1 && <div className="text-[11px] text-info mt-1">varios almacenes · ver detalle</div>}</> : <span className="text-xs opacity-40">—</span>}</td>
-                  {usaDesc && <td className="text-center" onClick={e => e.stopPropagation()}>
-                    <input type="checkbox" className="checkbox checkbox-sm checkbox-warning editable" checked={g.descontinuado} onChange={() => descontinuar(g)}
-                      title={g.descontinuado ? 'Descontinuado: no se sugiere comprar. Clic para quitarlo.' : 'Marcar como descontinuado (ya no viene)'} aria-label={`Descontinuado ${titulo(g.nombre)}`} /></td>}
-                  <td className="text-center" onClick={e => e.stopPropagation()}>
-                    <input type="checkbox" className="checkbox checkbox-sm checkbox-success editable" checked={revisados.has(g.id)} onChange={e => marcarRevisado(g.id, e.target.checked)}
-                      aria-label={`Revisado ${titulo(g.nombre)}`} title={revisados.has(g.id) ? 'Revisado en este pedido. Clic para quitarlo.' : 'Marcar como revisado'} /></td>
-                </tr>);
-            })}
+            {lista.slice(0, visibles).map(({ g, c }) => <Fila key={g.id} g={g} c={c} modulo={modulo} ctx={ctx} lineas={lineas} revisado={revisados.has(g.id)} vencer={vencer.get(g.id) ?? null}
+              precio={cc.precio} costos={cc.costos} hayPrecios={cc.hay} cargandoPrecios={cc.cargando} setLineas={setLineas} marcarRevisado={marcarRevisado} abrirModelo={abrirModelo} descontinuar={descontinuar} />)}
           </tbody>
         </table>
         </div>
+        {faltan && <div ref={fondo} className="py-4 text-center text-xs opacity-60">Mostrando {visibles} de {lista.length}…</div>}
         {cc.usa && (() => { const r = cc.totalDe(lineas), nMod = modelos.filter(({ g }) => totalModelo(g, lineas) > 0).length;
           return <div className="flex items-baseline justify-end flex-wrap gap-x-4 gap-y-1 px-4 py-3 border-t-2 border-base-300" aria-live="polite">
             <span className="text-xs opacity-60">{r.equipos} {r.equipos === 1 ? 'equipo' : 'equipos'} · {nMod} {nMod === 1 ? 'modelo' : 'modelos'} · {cc.itbis ? 'con' : 'sin'} ITBIS
@@ -310,4 +341,4 @@ export function Compra({ busqueda, setBusqueda, irA }: { busqueda: string; setBu
         onFiltro={f => cambiarFiltro(abierto.col, f)} onOrden={dir => setOrden({ col: abierto.col, dir })} onCerrar={cerrar} />}
     </main>
   );
-}
+});

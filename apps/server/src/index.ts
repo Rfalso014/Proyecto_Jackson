@@ -16,6 +16,7 @@ import * as FT from './fotos.ts';
 import * as H from './habitos.ts';
 import * as WA from './whatsapp.ts';
 import { registrarAuth } from './auth.ts';
+import { registrarCompresion } from './comprimir.ts';
 import { registrarLuis } from './luis.ts';
 import { registrarRemoto } from './remoto.ts';
 import { DIR_RESPALDOS, iniciarRespaldos, listarRespaldos, respaldarAhora } from './respaldos.ts';
@@ -33,6 +34,7 @@ await D.sembrar(db);
 await D.asegurarOficinasClaro(db);
 
 const app = Fastify({ logger: { level: process.env.LOG || 'info' }, bodyLimit: 2 * 1024 * 1024, trustProxy: false });
+registrarCompresion(app);
 await app.register(multipart, { limits: { fileSize: MAX_MB * 1024 * 1024, files: 2, fields: 10 } });
 
 const modulo = (m: unknown): Modulo => {

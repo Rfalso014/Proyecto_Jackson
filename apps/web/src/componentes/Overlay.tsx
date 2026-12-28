@@ -5,9 +5,10 @@ import { titulo } from '@baldera/core/colores';
 import { ALMACENES_CLARO, origenPorDefecto } from '@baldera/core/pedido-ui';
 import { MODULOS, type Analisis, type Modelo, type Tienda } from '@baldera/core/tipos';
 import { api } from '../api.ts';
+import { useCostosClaro } from '../costos.ts';
 import { conDisponible, conEnvio, conOrigenVariante, conTotal, conVariante, faltaClaro, origenModelo, repartoDe, sinRepartoManual, totalModelo, useEstado } from '../estado.ts';
 import { SelectorOrigen } from './Compra.tsx';
-import { preciosDeModelo, rd } from './Precios.tsx';
+import { comparacionDeModelo, rd } from './Precios.tsx';
 import { Ayuda, BadgePrio, ChipEstado, Ico } from './ui.tsx';
 import { useVencimientosLuis } from './PorVencerLuis.tsx';
 
@@ -41,14 +42,14 @@ export function OverlayModelo({ g, onCerrar }: { g: Modelo; onCerrar: () => void
       <div className="flex-1 min-h-0 overflow-auto fino px-6 py-4">
         {seccion === 'repartir' ? <SeccionRepartir g={g} /> : <SeccionSugerencias g={g} movs={movs} />}
       </div>
-      <div className="border-t border-base-300 px-6 py-3 flex items-center gap-5">
+      <div className="border-t border-base-300 px-6 py-3 flex items-center gap-x-5 gap-y-2 flex-wrap">
         <div className="text-sm"><span className="opacity-60">Total a comprar</span> <b className="text-lg num">{t}</b></div>
         <div className="text-sm"><span className="opacity-60">Repartidas</span> <b className="text-lg num">{repartidas}</b></div>
-        <div className="text-sm">{!t ? <span className="opacity-60">Escribe en “Comprar” o directamente en la columna “Enviar”.</span>
-          : repartidas === t ? <span className="text-success font-semibold">✓ Todo repartido</span>
-          : <span className="text-warning font-semibold">El reparto no cuadra con lo que compras</span>}</div>
-        <span className="text-xs opacity-50 ml-auto hidden lg:block">Se guarda solo</span>
-        <button className="btn btn-primary" onClick={onCerrar}>Listo</button>
+        {t > 0 && <div className="text-sm">{repartidas === t ? <span className="text-success font-semibold">✓ Todo repartido</span>
+          : <span className="text-warning font-semibold">El reparto no cuadra con lo que compras</span>}</div>}
+        <PreciosModelo g={g} />
+        <div className="ml-auto flex items-center gap-5"><span className="text-xs opacity-50 hidden lg:block">Se guarda solo</span>
+          <button className="btn btn-primary" onClick={onCerrar}>Listo</button></div>
       </div>
     </div>
   </>);
@@ -124,24 +125,40 @@ function Cabecera({ g, onCerrar }: { g: Modelo; onCerrar: () => void }) {
         </div>
         {cg.sugerido > 0 && !t && <button className="btn btn-sm btn-outline btn-primary editable" onClick={() => { marcarRevisado(g.id); setLineas(L => conTotal(ctx, g, cg.sugerido, L, defecto)); }}>Usar sugerido ({cg.sugerido})</button>}
       </div>
-      <PreciosModelo g={g} />
       {fc && fc.falta > 0 && <div className="alert alert-soft alert-warning text-xs py-2">Claro solo tenía {fc.tiene} de {fc.pedido}: <b>faltan {fc.falta}, muévelas entre tiendas</b> (mira “Sugerencias de traslado”).</div>}
       {modulo === 'claro' && !fc && t > 0 && <div className="text-xs opacity-60">Cuando Claro te confirme, escribe en “Claro tiene” cuánto había.</div>}
     </div>
   );
 }
 
-/* Precios de suplidores (o de Claro) de este modelo, si ya se vincularon */
+/* Comparar precios (en el pie, siempre a la vista): la fila de este modelo en la comparativa.
+   En Claro solo se le compra a Claro: sale lo que cuesta, con o sin ITBIS según lo elegido en Comprar. */
 function PreciosModelo({ g }: { g: Modelo }) {
   const { modulo } = useEstado();
+  const claro = modulo === 'claro';
   const q = useQuery({ queryKey: ['precios', modulo], queryFn: () => api.precios(modulo), staleTime: 60_000 });
-  const ps = preciosDeModelo(q.data, g);
-  if (!ps.length) return null;
+  const cc = useCostosClaro(modulo);
+  const { mio, precios } = useMemo(() => comparacionDeModelo(q.data, g), [q.data, g]);
+  if (q.isLoading || cc.cargando) return <div className="skeleton h-9 w-56" aria-label="Cargando precios" />;
+  const costos = claro ? g.variantes.map(v => cc.precio(v.codigo)).filter((x): x is number => x != null) : [];
+  const [min, max] = [Math.min(...costos), Math.max(...costos)], contraCosto = q.data?.contra === 'costo';
+  const nombreMio = claro ? `Costo Claro ${cc.itbis ? 'con' : 'sin'} ITBIS` : contraCosto ? 'Mi costo con ITBIS' : 'Mi precio';
+  const valorMio = claro ? costos.length ? rd(min) + (Math.round(max) > Math.round(min) ? ` – ${rd(max)}` : '') : null : mio ? rd(mio) : null;
   return (
-    <div className="text-xs flex items-center gap-2 flex-wrap"><Ico n="tag" className="w-3.5 h-3.5 opacity-60" />
-      <span className="opacity-70">{modulo === 'claro' ? 'Precio Claro:' : 'Precios:'}</span>
-      {ps.map((x, k) => <span key={x.fuente.id} className={k === 0 && ps.length > 1 ? 'text-success font-bold' : 'opacity-80'} title={x.item.nombre}>{x.fuente.nombre} {rd(x.item.precio)}{k === 0 && ps.length > 1 ? ' (más barato)' : ''}</span>)
-        .reduce<React.ReactNode[]>((a, el, k) => k ? [...a, <span key={'s' + k} className="opacity-40">·</span>, el] : [el], [])}
+    <div className="flex items-stretch max-w-full rounded-field bg-base-200/70 border border-base-300 overflow-x-auto fino" role="group" aria-label="Comparar precios">
+      <div className="px-3 py-1.5 whitespace-nowrap">
+        <div className="text-[11px] opacity-70 flex items-center gap-1"><Ico n="tag" className="w-3 h-3" />{nombreMio}</div>
+        <div className="text-sm font-bold num">{valorMio ?? <span className="font-normal opacity-60">no está en tu lista</span>}</div>
+      </div>
+      {precios.map(x => {
+        const dif = !claro && mio ? Math.round((x.item.precio - mio) / mio * 100) : null, mejor = x.item.precio === precios[0].item.precio && x.item.precio < precios.at(-1)!.item.precio;
+        return (
+          <div key={x.fuente.id} className="px-3 py-1.5 border-l border-base-300 whitespace-nowrap" title={`${x.item.nombre}${mejor ? ' · el más barato' : ''}`}>
+            <div className="text-[11px] opacity-70">{x.fuente.nombre}</div>
+            <div className="text-sm font-bold num">{mejor && <span className="text-success" aria-label="El más barato">✓ </span>}{rd(x.item.precio)}
+              {dif != null && <span className={`ml-1.5 text-[11px] font-semibold ${dif < 0 ? 'text-success' : dif > 0 ? 'text-error' : 'opacity-60'}`}>{dif > 0 ? '+' : ''}{dif}%</span>}</div>
+          </div>); })}
+      {!claro && !precios.length && <div className="px-3 py-1.5 border-l border-base-300 text-xs opacity-70 self-center">Ningún suplidor tiene precio de este modelo</div>}
     </div>
   );
 }

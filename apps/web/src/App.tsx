@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { calcModelo, conCantidadesTraslado, conDecisionesParado, conPerfil, conSustitutos, crearFnRuta, todosLosTraslados } from '@baldera/core/calculo';
 import { MODULOS, type LineaPedido, type Modulo, type Pedido } from '@baldera/core/tipos';
@@ -10,7 +10,6 @@ import { OverlayModelo } from './componentes/Overlay.tsx';
 import { VentanaCorreo, VentanaPedido } from './componentes/Ventanas.tsx';
 import { Cargando, Ico } from './componentes/ui.tsx';
 import { Resumen } from './componentes/Resumen.tsx';
-import { Traslados } from './componentes/Traslados.tsx';
 import { CoberturaBarra } from './componentes/Cobertura.tsx';
 import { Precios, preciosDePedido } from './componentes/Precios.tsx';
 import { AvisoNuevos, hayNuevos, useNuevos } from './componentes/Nuevos.tsx';
@@ -20,6 +19,7 @@ import { listaLimpia, moduloLimpio, mostrarDeNuevo, useLimpieza } from './limpie
 import { pesos, useCostosClaro } from './costos.ts';
 
 /* Lo que no se usa al abrir la web se descarga cuando se abre (la web abre más rápido). */
+const Traslados = lazy(() => import('./componentes/Traslados.tsx').then(m => ({ default: m.Traslados })));
 const Tiendas = lazy(() => import('./componentes/Tiendas.tsx').then(m => ({ default: m.Tiendas })));
 const Alertas = lazy(() => import('./componentes/Alertas.tsx').then(m => ({ default: m.Alertas })));
 const Historico = lazy(() => import('./componentes/Historico.tsx').then(m => ({ default: m.Historico })));
@@ -149,14 +149,18 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
   useEffect(() => {
     if (an && !an.cargaId && !soloLectura && !sessionStorage.getItem('primerosVistos')) { sessionStorage.setItem('primerosVistos', '1'); setPrimeros(true); }
   }, [an, soloLectura]);
-  const estado: Estado | null = useMemo(() => {
+  // el cálculo de todos los modelos solo se repite si cambian los datos, no cada vez que se escribe una cantidad
+  const calculado = useMemo(() => {
     if (!an || !qRutas.data) return null;
     const ctx = conPerfil(conDecisionesParado(conCantidadesTraslado(conSustitutos({ tiendas: an.tiendas, dias: an.dias, cob: an.cobertura, ruta: crearFnRuta(an.tiendas, qRutas.data), sinTraslados: an.modulo === 'claro' }, an.modelos, an.sustitutos), an.traslados), an.decisionesParado), an.perfil);
     const geoMap = new Map(qRutas.data.map(r => [r.a + '-' + r.b, r.geo]));
     const geo = (a: number, b: number) => { const A = an.tiendas[a], B = an.tiendas[b]; if (!A || !B) return null; return geoMap.get(A.id + '-' + B.id) ?? (geoMap.get(B.id + '-' + A.id)?.slice().reverse() ?? null); };
     const modelos = an.modelos.map(g => ({ g, c: calcModelo(ctx, g) })).sort((a, b) => b.c.v - a.c.v);
-    return { modulo, an, ctx, modelos, geo, lineas, setLineas, guardarYa, pedidoId: qPed.data?.id ?? null, aviso, abrirModelo: setSel, setCob, revisados, marcarRevisado };
-  }, [an, qRutas.data, modulo, lineas, setLineas, guardarYa, qPed.data, aviso, revisados, marcarRevisado]);
+    return { an, ctx, modelos, geo };
+  }, [an, qRutas.data]);
+  const pedidoId = qPed.data?.id ?? null;
+  const estado: Estado | null = useMemo(() => calculado && { modulo, ...calculado, lineas, setLineas, guardarYa, pedidoId, aviso, abrirModelo: setSel, setCob, revisados, marcarRevisado },
+    [calculado, modulo, lineas, setLineas, guardarYa, pedidoId, aviso, revisados, marcarRevisado]);
 
   const excelUrl = estado?.pedidoId ? api.excelUrl(modulo, estado.pedidoId, cob) : null;
   const totalPed = Object.values(lineas).reduce((a, l) => a + l.cantidad, 0);
@@ -181,16 +185,17 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
   };
   const g = sel && an ? an.modelos.find(m => m.id === sel) : null;
   /* números del menú: lo que espera en cada sección */
+  const lineasMenu = useDeferredValue(lineas);   // los números del menú esperan: primero se ve lo que escribes
   const cuentas = useMemo(() => {
-    if (!estado || !estado.an.cargaId || limpio) return {} as Partial<Record<Vista, number>>;
-    const { modelos: ms, ctx: cx } = estado;
+    if (!calculado || !calculado.an.cargaId || limpio) return {} as Partial<Record<Vista, number>>;
+    const { modelos: ms, ctx: cx } = calculado;
     const urge = ms.filter(x => x.c.prioridad === 'Urge').length;
-    const movs = todosLosTraslados(cx, ms.map(x => x.g), estado.lineas, true).reduce((a, x) => a + x.moves.length, 0);
+    const movs = todosLosTraslados(cx, ms.map(x => x.g), lineasMenu, true).reduce((a, x) => a + x.moves.length, 0);
     const tiendasCero = cx.tiendas.filter((t, i) => t.activa && !t.especial && t.zona !== 'Almacén' && ms.some(x => x.c.porTienda[i]?.estado === 'quiebre')).length;
     return { compra: urge, traslados: movs, tiendas: tiendasCero } as Partial<Record<Vista, number>>;
-  }, [estado, limpio]);
+  }, [calculado, lineasMenu, limpio]);
   const salir = async () => { setMenuYo(false); await api.logout().catch(() => null); await cambioDeSesion(qc); };
-  const irVista = (v: Vista) => { setVista(v); setSel(null); };
+  const irVista = useCallback((v: Vista) => { setVista(v); setSel(null); }, []);
   const fechaDatos = an?.creado ? new Date(an.creado).toLocaleDateString('es-DO', { day: 'numeric', month: 'short' }) : null;
   const nuevos = hayNuevos(qNuevos.data);
   const conBusqueda = vista === 'traslados';
@@ -240,7 +245,7 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
       </aside>
 
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
-        <header className="sticky top-0 z-20 bg-base-100/80 backdrop-blur-md px-6 h-16 flex items-center gap-3 border-b border-base-300/70">
+        <header className="sticky top-0 z-20 bg-base-100/95 px-6 h-16 flex items-center gap-3 border-b border-base-300/70">
           <div className="min-w-0"><div className="font-bold text-[15px] leading-tight truncate">{VISTAS.find(x => x[2] === vista)?.[1]}</div><div className="text-xs opacity-60 truncate">{PARA[vista]}</div></div>
           <div role="tablist" aria-label="Módulo" className="seg ml-auto">
             {(Object.keys(MODULOS) as Modulo[]).map(m => <button key={m} role="tab" aria-selected={modulo === m} onClick={() => { setModulo(m); setSel(null); }} className={modulo === m ? 'on' : ''}>{MODULOS[m]}</button>)}
@@ -289,7 +294,7 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
                 : vista === 'archivos' ? <Archivos />
                 : vista === 'ajustes' ? <Ajustes />
                 : vista === 'historico' ? <Historico modulo={modulo} cargaVista={cargaVista} verCarga={id => { setCargaVista(id); if (id) setVista('resumen'); }} cob={cob} />
-                : <Compra busqueda={busqueda} setBusqueda={setBusqueda} irA={v => setVista(v as Vista)} />}
+                : <Compra busqueda={busqueda} setBusqueda={setBusqueda} irA={irVista as (v: string) => void} />}
               </Suspense>
             </Ctx.Provider>}
 
