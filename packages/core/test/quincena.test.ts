@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { origenPorDefecto, proximaQuincena, suplidoresDe } from '../src/pedido-ui.ts';
+import { origenPorDefecto, origenTexto, proximaQuincena, suplidorConPrecio, suplidoresDe } from '../src/pedido-ui.ts';
 
 const f = (d: Date | null) => d ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : null;
 
@@ -26,6 +26,12 @@ describe('suplidores del pedido', () => {
   it('Accesorios tiene los suyos y Equipos propios sigue igual', () => {
     expect(suplidoresDe('acc')).toEqual(['BTS', '1HORA', 'UNYKO', 'OSORIO', 'ALTA SEÑAL']);
     expect(suplidoresDe('ep')).toContain('YO SMART');
-    expect([origenPorDefecto('acc'), origenPorDefecto('ep'), origenPorDefecto('claro')]).toEqual(['BTS', 'YO SMART', 'virella']);
+    expect([origenPorDefecto('acc'), origenPorDefecto('ep'), origenPorDefecto('claro')]).toEqual(['', '', 'virella']);
+    // sale el primero de tu lista que tenga precio; si no lo tiene ninguno, vacío
+    expect(suplidorConPrecio('ep', ['Brito', 'YO Smart'])).toBe('YO SMART');
+    expect(suplidorConPrecio('ep', ['Brito'])).toBe('BRITO');
+    expect(suplidorConPrecio('acc', ['1Hora'])).toBe('1HORA');
+    expect([suplidorConPrecio('ep', []), suplidorConPrecio('ep', ['test expo']), suplidorConPrecio('acc', ['UNYKO GO'])]).toEqual(['', '', '']);
+    expect([origenTexto('ep', ''), origenTexto('ep', 'BRITO')]).toEqual(['Sin suplidor', 'BRITO']);
   });
 });

@@ -8,7 +8,8 @@ import { api } from '../api.ts';
 import { useCostosClaro } from '../costos.ts';
 import { conDisponible, conEnvio, conOrigenVariante, conTotal, conVariante, faltaClaro, origenModelo, repartoDe, sinRepartoManual, textoModelo, totalModelo, useEstado } from '../estado.ts';
 import { SelectorOrigen } from './Compra.tsx';
-import { comparacionDeModelo, rd } from './Precios.tsx';
+import { comparacionDeModelo } from '@baldera/core/comparativa';
+import { rd } from './Precios.tsx';
 import { Ayuda, BadgePrio, ChipEstado, CodigoReal, Ico } from './ui.tsx';
 import { useVencimientosLuis } from './PorVencerLuis.tsx';
 

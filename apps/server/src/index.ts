@@ -196,6 +196,12 @@ app.put('/api/descontinuados', async req => {
   else await db.q('delete from descontinuados where modulo = $1 and codigo = $2', [m, codigo]);
   return { ok: true };
 });
+app.get('/api/suplidores', async req => D.suplidoresPropios(db, modulo((req.query as Record<string, string>).modulo)));
+app.put('/api/suplidores', async req => {
+  const b = req.body as { modulo: string; agregar?: string; quitar?: string }, m = modulo(b.modulo);
+  if (b.quitar != null) { await D.quitarSuplidor(db, m, b.quitar); return { nombre: null, lista: await D.suplidoresPropios(db, m) }; }
+  return { nombre: await D.agregarSuplidor(db, m, b.agregar), lista: await D.suplidoresPropios(db, m) };
+});
 app.get('/api/ajustes', async req => D.ajustes(db, modulo((req.query as Record<string, string>).modulo)));
 
 /* ---- reparto aprendido ---- */
@@ -289,7 +295,7 @@ async function paraPedido(q: Record<string, string>, id: number) {
 }
 app.get('/api/pedidos/:id/excel', async (req, rep) => {
   const { m, an, ctx, p } = await paraPedido(req.query as Record<string, string>, idDe(req));
-  const buf = libroPedido(an, ctx, p);
+  const buf = libroPedido(an, ctx, p, await P.datosCuadro(db, p));
   await D.registrar(db, 'excel', m, { pedido: p.id }, req.usuario?.usuario);
   const nombre = `Compra_${m}_${new Date().toISOString().slice(0, 10)}.xlsx`;
   return rep.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')

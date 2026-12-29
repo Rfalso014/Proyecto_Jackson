@@ -1,7 +1,9 @@
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { calcModelo, conCantidadesTraslado, conDecisionesParado, conPerfil, conSustitutos, crearFnRuta, todosLosTraslados } from '@baldera/core/calculo';
+import { preciosDeModelo, preciosDePedido } from '@baldera/core/comparativa';
 import { mapaEnlaces, unirLineas } from '@baldera/core/enlaces';
+import { suplidorConPrecio } from '@baldera/core/pedido-ui';
 import { MODULOS, type LineaPedido, type Modulo, type Pedido } from '@baldera/core/tipos';
 import { cambioDeSesion } from './sesion.ts';
 import { api, type Sesion } from './api.ts';
@@ -12,7 +14,7 @@ import { VentanaCorreo, VentanaPedido } from './componentes/Ventanas.tsx';
 import { Cargando, Ico } from './componentes/ui.tsx';
 import { Resumen } from './componentes/Resumen.tsx';
 import { CoberturaBarra } from './componentes/Cobertura.tsx';
-import { Precios, preciosDePedido } from './componentes/Precios.tsx';
+import { Precios } from './componentes/Precios.tsx';
 import { AvisoNuevos, hayNuevos, useNuevos } from './componentes/Nuevos.tsx';
 import { AvisosLuis } from './componentes/TrasladosLuis.tsx';
 import { CambiarMiClave } from './componentes/Usuarios.tsx';
@@ -127,10 +129,12 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
       setRevisados(new Set(qPed.data.revisados ?? []));
     }
   }, [qPed.data, modulo]);
+  /** Pone el suplidor a las líneas que no lo tienen: el de tu lista que tenga precio del modelo. Lo que elegiste tú no se toca. */
+  const conSuplidor = useRef<(L: Lineas) => Lineas>(L => L);
   const setLineas = useCallback((f: (l: Lineas) => Lineas) => {
     const id = cargadoDe.current;
     if (id == null) return;   // el pedido todavía está cargando: guardar ahora borraría lo que tiene
-    const next = f(lineasRef.current), lista = Object.values(next) as LineaPedido[];
+    const next = conSuplidor.current(f(lineasRef.current)), lista = Object.values(next) as LineaPedido[];
     lineasRef.current = next; setLineasState(next);
     // lo guardado en memoria va al día: si no, al volver a este módulo salían las cantidades viejas
     qc.setQueryData<Pedido>(['pedido', modulo], p => p && p.id === id ? { ...p, lineas: lista } : p);
@@ -140,6 +144,21 @@ export function App({ usuario }: { usuario: Sesion['usuario'] }) {
   }, [modulo, qc, guardarYa]);
 
   const an = qAn.data;
+  const qPrecios = useQuery({ queryKey: ['precios', modulo], queryFn: () => api.precios(modulo), staleTime: 60_000, enabled: modulo !== 'claro' && !soloLectura });
+  const modelosAn = an?.modulo === modulo ? an.modelos : undefined;
+  conSuplidor.current = L => {
+    if (modulo === 'claro' || !modelosAn || !qPrecios.data) return L;
+    const out = { ...L }; let cambio = false;
+    for (const l of Object.values(L)) {
+      if (l.origen) continue;
+      const g = modelosAn.find(m => m.variantes.some(v => v.codigo === l.codigo));
+      const origen = g ? suplidorConPrecio(modulo, preciosDeModelo(qPrecios.data, g).map(p => p.fuente.nombre)) : '';
+      if (origen) { out[l.codigo] = { ...l, origen }; cambio = true; }
+    }
+    return cambio ? out : L;
+  };
+  // al abrir, o cuando llega una lista de precios nueva
+  useEffect(() => { if (!soloLectura && conSuplidor.current(lineasRef.current) !== lineasRef.current) setLineas(L => L); }, [qPrecios.data, modelosAn, qPed.data, setLineas, soloLectura]);
   // accesorios recién enlazados: lo que el pedido tenía con el otro código pasa al principal
   const enlaces = an?.modulo === modulo ? an.enlaces : undefined;
   useEffect(() => {

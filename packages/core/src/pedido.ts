@@ -2,7 +2,9 @@ import * as XLSX from 'xlsx';
 import { repartoAuto, trasladosModelo, nombreTraslado } from './calculo.ts';
 import { indiceCodigos } from './enlaces.ts';
 import { titulo } from './colores.ts';
-import { MODULOS, type Analisis, type Contexto, type Pedido } from './tipos.ts';
+import { MODULOS, type Analisis, type Contexto, type Modelo, type Pedido } from './tipos.ts';
+import { hojaCuadro, type PreciosCuadro } from './cuadro.ts';
+import { escribirExcel, hojaTabla } from './excel-estilo.ts';
 
 import { origenTexto } from './pedido-ui.ts';
 export * from './pedido-ui.ts';
@@ -30,23 +32,14 @@ export function detallarPedido(an: Analisis, ctx: Contexto, p: Pedido): LineaDet
   return out;
 }
 
-export function libroPedido(an: Analisis, ctx: Contexto, p: Pedido, fecha = new Date()): Uint8Array {
-  const L = detallarPedido(an, ctx, p), wb = XLSX.utils.book_new(), hoy = fecha.toLocaleDateString('es-DO');
-  const etiquetaOrigen = p.modulo === 'claro' ? 'Almacén Claro' : 'Suplidor';
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
-    [`Compra · ${MODULOS[p.modulo]} · ${hoy}`], [],
-    ['Código', 'Modelo', 'Color', 'Cantidad', etiquetaOrigen],
-    ...L.map(l => [l.codigo, l.modelo, l.color, l.cantidad, l.origen]),
-    [], ['', '', 'Total', L.reduce((a, l) => a + l.cantidad, 0)],
-  ]), 'Compra');
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
-    ['Código', 'Modelo', 'Color', 'Tienda', 'Unidades'],
-    ...L.flatMap(l => l.reparto.map(r => [l.codigo, l.modelo, l.color, r.erp, r.q])),
-  ]), 'Reparto a tiendas');
-  const tr: (string | number)[][] = [];
-  for (const g of an.modelos) for (const m of trasladosModelo(ctx, g)) if (m.q > 0) tr.push([nombreTraslado(g, m), m.color, an.tiendas[m.de].erp, an.tiendas[m.a].erp, m.q, Math.round(m.min), +m.km.toFixed(1), m.motivo]);
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Modelo', 'Color', 'Desde', 'Hacia', 'Unidades', 'Minutos', 'Km', 'Motivo'], ...tr]), 'Traslados');
-  return XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as Uint8Array;
+/** El Excel de la compra: el cuadro comparativo, el detalle por color, el reparto a tiendas y, si los hay, los traslados de lo que se compra. */
+export function libroPedido(an: Analisis, ctx: Contexto, p: Pedido, precios: (g: Modelo) => PreciosCuadro): Uint8Array {
+  const L = detallarPedido(an, ctx, p), tr: (string | number)[][] = [], pedidos = new Set(L.map(l => l.modeloId));
+  for (const g of an.modelos) if (pedidos.has(g.id)) for (const m of trasladosModelo(ctx, g)) if (m.q > 0) tr.push([nombreTraslado(g, m), m.color, an.tiendas[m.de].erp, an.tiendas[m.a].erp, m.q, Math.round(m.min), +m.km.toFixed(1), m.motivo]);
+  return escribirExcel([hojaCuadro(an, ctx, p, precios),
+    hojaTabla('Por color', ['Código', 'Modelo', 'Color', 'Cantidad', p.modulo === 'claro' ? 'Almacén Claro' : 'Suplidor'], L.map(l => [l.codigo, l.modelo, l.color, l.cantidad, l.origen])),
+    hojaTabla('Reparto a tiendas', ['Código', 'Modelo', 'Color', 'Tienda', 'Unidades'], L.flatMap(l => l.reparto.map(r => [l.codigo, l.modelo, l.color, r.erp, r.q]))),
+    ...(tr.length ? [hojaTabla('Traslados', ['Modelo', 'Color', 'Desde', 'Hacia', 'Unidades', 'Minutos', 'Km', 'Motivo'], tr)] : [])]);
 }
 
 export function correoPedido(an: Analisis, ctx: Contexto, p: Pedido, fecha = new Date()): { asunto: string; cuerpo: string } {

@@ -80,7 +80,7 @@ export function glosario(cob: number, dias: number): Record<string, [string, str
     sugerido: ['Sugerido', `Lo que se vende en ${cob} días menos lo que ya hay: vendidas × ${cob} ÷ ${dias} − stock. Los descontinuados no tienen sugerido.`],
     comprar: ['Comprar', 'Lo que vas a pedir. Si escribes una cantidad (también 0), el modelo queda marcado como revisado.'],
     disp: ['Disponible en Claro', 'Cuántas unidades te puede vender Claro de lo que pusiste en «Comprar». Vacío = no se sabe o tiene todo; 0 = no tiene. Si tiene menos, dice cuántas faltan y el modelo vuelve a salir en «Mover» para buscarlas entre tiendas.'],
-    suplidor: ['Suplidor / Almacén', 'A quién se le compra. En Claro es el almacén de Claro (Virella, Santo Domingo, San Francisco) y puede ser distinto por color.'],
+    suplidor: ['Suplidor / Almacén', 'A quién se le compra. Sale puesto el que tiene precio del modelo en «Precios»; si no lo tiene ninguno, queda «Elegir…». En Claro es el almacén de Claro (Virella, Santo Domingo, San Francisco) y puede ser distinto por color.'],
     descont: ['Descontinuado', 'Ya no viene: no se sugiere comprarlo y lo que sobra en las tiendas (más de 30 días de venta) se mueve a donde se vende o al almacén.'],
     revisado: ['Revisado', 'Ya lo miraste en este pedido. Se marca solo al escribir una cantidad y se limpia al empezar un pedido nuevo.'],
     dias: ['Días de inventario', 'Para cuántos días alcanza lo que hay al ritmo de venta: stock ÷ (vendidas ÷ días del período).'],

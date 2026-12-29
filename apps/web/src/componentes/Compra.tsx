@@ -1,13 +1,15 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { createPortal } from 'react-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ESTADO_HEX, ESTADO_TXT, fmt, type Calculo } from '@baldera/core/calculo';
 import { titulo } from '@baldera/core/colores';
-import { ALMACENES_CLARO, ITBIS, origenPorDefecto, origenTexto, suplidoresDe } from '@baldera/core/pedido-ui';
+import { ALMACENES_CLARO, claveSuplidor, ITBIS, origenPorDefecto, origenTexto, SUGERIDOS_EP, suplidoresDe } from '@baldera/core/pedido-ui';
+import { preciosDeModelo } from '@baldera/core/comparativa';
 import type { Contexto, Modelo, Modulo } from '@baldera/core/tipos';
-import { api } from '../api.ts';
+import { api, type Precios } from '../api.ts';
 import { conDisponible, conOrigen, conTotal, faltaClaro, origenModelo, textoModelo, totalModelo, useEstado, type Lineas } from '../estado.ts';
 import { pesos, ponerItbis, useCostosClaro } from '../costos.ts';
-import { Ayuda, BadgeEstatus, MarcaEnlazado, BadgePrio, Ico } from './ui.tsx';
+import { Ayuda, BadgeEstatus, MarcaEnlazado, BadgePrio, Ico, Ventana } from './ui.tsx';
 import { PopFiltro, describirFiltro, filtroActivo, pasaFiltro, type FiltroCol, type Valor } from './FiltroColumna.tsx';
 import { CLAVE_ALERTAS, fechaCorta, useVencimientosLuis } from './PorVencerLuis.tsx';
 import { CoberturaBarra } from './Cobertura.tsx';
@@ -31,17 +33,54 @@ const NUMERICAS = new Set<Col>(['v', 'e', 'sugerido', 'precio', 'comprar', 'disp
 const ORDEN_PRIO = { Urge: 0, Pronto: 1, Baja: 2 } as const;
 const ORDEN_EST = { Quiebre: 0, Reponer: 1, Saludable: 2, Sobrestock: 3, 'Sin mov.': 4, Agotado: 5 } as const;
 
+const OTRO = '\u0000otro';
 export function SelectorOrigen({ g, tam = 'select-sm', ancho = 'w-32' }: { g: Modelo; tam?: string; ancho?: string }) {
-  const { modulo, lineas, setLineas } = useEstado();
+  const { modulo, lineas, setLineas } = useEstado(), [otro, setOtro] = useState(false), claro = modulo === 'claro';
+  const { data: propios } = useQuery({ queryKey: ['suplidores', modulo], queryFn: () => api.suplidores(modulo), staleTime: 60_000, enabled: !claro });
   const val = origenModelo(g, lineas, origenPorDefecto(modulo));
-  const ops: (readonly [string, string])[] = modulo === 'claro' ? Object.entries(ALMACENES_CLARO) : suplidoresDe(modulo).map(s => [s, s] as const);
-  if (!ops.some(([k]) => k === val)) ops.push([val, origenTexto(modulo, val)]);   // un pedido empezado con otro suplidor lo sigue mostrando
-  return (
-    <select className={`select ${tam} ${ancho} editable`} value={val} onClick={e => e.stopPropagation()} onChange={e => setLineas(L => conOrigen(g, e.target.value, L))}
-      aria-label={modulo === 'claro' ? 'Almacén Claro' : 'Suplidor'}>
+  const ops: (readonly [string, string])[] = claro ? Object.entries(ALMACENES_CLARO) : [...suplidoresDe(modulo), ...propios ?? []].map(s => [s, s] as const);
+  if (val && !ops.some(([k]) => k === val)) ops.push([val, origenTexto(modulo, val)]);   // un pedido empezado con otro suplidor lo sigue mostrando
+  return (<>
+    <select className={`select ${tam} ${ancho} editable`} value={val} onClick={e => e.stopPropagation()}
+      onChange={e => { const v = e.target.value; if (v === OTRO) setOtro(true); else setLineas(L => conOrigen(g, v, L)); }}
+      aria-label={claro ? 'Almacén Claro' : 'Suplidor'} title={val ? undefined : 'Ningún suplidor de tu lista tiene precio de este modelo. Puedes elegir uno.'}>
+      {!val && <option value="" disabled>Elegir…</option>}
       {ops.map(([k, t]) => <option key={k} value={k}>{t}</option>)}
+      {!claro && <option value={OTRO}>+ Otro suplidor…</option>}
     </select>
-  );
+    {otro && <OtroSuplidor g={g} modulo={modulo} propios={propios ?? []} elegir={n => { setLineas(L => conOrigen(g, n, L)); setOtro(false); }} onCerrar={() => setOtro(false)} />}
+  </>);
+}
+
+/** «+ Otro suplidor…»: se escribe (o se toca uno de los que ya usa) y queda en la lista para las próximas compras. */
+function OtroSuplidor({ g, modulo, propios, elegir, onCerrar }: { g: Modelo; modulo: Modulo; propios: string[]; elegir: (nombre: string) => void; onCerrar: () => void }) {
+  const qc = useQueryClient(), [nombre, setNombre] = useState(''), [error, setError] = useState(''), [ocupado, setOcupado] = useState(false);
+  const datos = qc.getQueryData<Precios>(['precios', modulo]);
+  const conPrecio = (datos ? preciosDeModelo(datos, g) : []).map(p => ({ s: p.fuente.nombre, precio: p.item.precio }));   // los que venden este modelo, primero
+  const ya = new Set([...suplidoresDe(modulo), ...propios].map(claveSuplidor));
+  const sugeridos = [...conPrecio, ...(modulo === 'ep' ? SUGERIDOS_EP : []).map(s => ({ s, precio: 0 }))].filter(({ s }) => { const k = claveSuplidor(s); if (!k || ya.has(k)) return false; ya.add(k); return true; });
+  const cambiar = async (c: { agregar: string } | { quitar: string }) => {
+    setOcupado(true); setError('');
+    try { const r = await api.cambiarSuplidores(modulo, c); qc.setQueryData(['suplidores', modulo], r.lista); if (r.nombre) elegir(r.nombre); }
+    catch (e) { setError((e as Error).message); }
+    setOcupado(false);
+  };
+  return createPortal(
+    <div onClick={e => e.stopPropagation()} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); onCerrar(); } }}>
+      <Ventana titulo="Otro suplidor" sub={`Para ${titulo(g.nombre)}. Queda en la lista para las próximas compras.`} onCerrar={onCerrar} ancho="max-w-md">
+        <form className="p-6 space-y-4" onSubmit={e => { e.preventDefault(); if (nombre.trim()) void cambiar({ agregar: nombre }); }}>
+          <div className="flex gap-2">
+            <input className="input flex-1" autoFocus maxLength={40} value={nombre} onChange={e => setNombre(e.target.value)} aria-label="Nombre del suplidor" placeholder="Nombre del suplidor" />
+            <button className="btn btn-primary" disabled={ocupado || !nombre.trim()}>Agregar</button>
+          </div>
+          {error && <div className="text-sm text-error" role="alert">{error}</div>}
+          {sugeridos.length > 0 && <div><div className="text-xs opacity-60 mb-2">O toca uno de estos</div>
+            <div className="flex flex-wrap gap-2">{sugeridos.map(({ s, precio }) => <button key={s} type="button" className="btn btn-sm" disabled={ocupado} onClick={() => void cambiar({ agregar: s })}>+ {s}{precio > 0 && <span className="opacity-70 font-normal">{pesos(precio)}</span>}</button>)}</div></div>}
+          {propios.length > 0 && <div><div className="text-xs opacity-60 mb-2">Agregados por ti (quitarlo no cambia los pedidos hechos)</div>
+            <div className="flex flex-wrap gap-2">{propios.map(s => <span key={s} className="badge badge-lg gap-1 pr-1">{s}<button type="button" className="btn btn-ghost btn-xs btn-circle" disabled={ocupado} onClick={() => void cambiar({ quitar: s })} aria-label={`Quitar ${s} de la lista`}><Ico n="x" className="w-3.5 h-3.5" /></button></span>)}</div></div>}
+        </form>
+      </Ventana>
+    </div>, document.body);
 }
 
 function MiniTiendas({ c }: { c: Calculo }) {

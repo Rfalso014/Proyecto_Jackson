@@ -154,7 +154,7 @@ async function procesarArchivo(db: Db, ruta: string) {
       const aMano = meta.origen === 'web';
       const r = await P.guardarListaErp(db, basename(ruta), datos, !aMano);
       archivar(ruta, 'precios');
-      registrar({ archivo: basename(ruta), fecha: hoyIso(), estado: 'ok', tipo, origen: meta.origen, mensaje: `Lista de precios ${aMano ? 'actualizada' : 'lista para colocar'}: ${r.ep} de Equipos propios, ${r.claro} de Claro, ${r.acc} accesorios, y el costo de ${r.costoClaro} equipos de Claro.` });
+      registrar({ archivo: basename(ruta), fecha: hoyIso(), estado: 'ok', tipo, origen: meta.origen, mensaje: `Lista de precios ${aMano ? 'actualizada' : 'lista para colocar'}: ${r.ep} de Equipos propios, ${r.claro} de Claro, ${r.acc} accesorios, y el costo de ${r.costoClaro} equipos de Claro, ${r.costoEp} propios y ${r.costoAcc} accesorios.` });
     } catch (e) { aErrores(ruta, (e as Error).message, { ...meta, tipo }); }
     return;
   }

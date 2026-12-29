@@ -7,6 +7,7 @@ import {
   type DevolucionClaro, type ItemRuta,
   type Analisis, type CantidadTraslado, type DecisionParado, type ParadoDesde, type Contexto, type Enlace, type LineaPedido, type Modulo, type Pedido, type Tienda, type TrasladoAceptado, type Zona,
 } from '@baldera/core';
+import { claveSuplidor, suplidoresDe } from '@baldera/core/pedido-ui';
 import type { Db } from './db.ts';
 import * as H from './habitos.ts';
 
@@ -448,7 +449,7 @@ export async function marcarEnviado(db: Db, modulo: Modulo, id: number, cob = 15
   if (p.estado !== 'enviado') for (const l of p.lineas) {
     const [a] = await db.q<{ nombre: string }>('select nombre from articulos where modulo = $1 and codigo = $2', [modulo, l.codigo]);
     const [e] = await db.q<{ importe: number }>('select importe::float8 as importe from erp_precios where modulo = $1 and codigo = $2', [modulo, l.codigo]);
-    const [ct] = modulo === 'claro' ? await db.q<{ costo: number }>(`select costo::float8 as costo from erp_costos where modulo = 'claro' and codigo = $1`, [l.codigo]) : [];
+    const [ct] = await db.q<{ costo: number }>('select costo::float8 as costo from erp_costos where modulo = $1 and codigo = $2', [modulo, l.codigo]);
     const sup = (Array.isArray(precios[l.codigo]) ? precios[l.codigo] : []).slice(0, 12)
       .map(x => ({ fuente: String(x?.fuente ?? '').slice(0, 80), precio: Math.round(Number(x?.precio) || 0) })).filter(x => x.fuente && x.precio > 0)
       .sort((x, y) => x.precio - y.precio);
@@ -606,6 +607,24 @@ export async function desenlazar(db: Db, codigo: string): Promise<Enlace[]> {
   if (!x) throw Object.assign(new Error('Ese accesorio ya no está enlazado.'), { statusCode: 404 });
   await registrar(db, 'accesorio_desenlazado', 'acc', { ...x });
   return listarEnlaces(db, 'acc');
+}
+
+/* ---------------- suplidores agregados a mano ---------------- */
+export async function suplidoresPropios(db: Db, modulo: Modulo): Promise<string[]> {
+  return (await db.q<{ nombre: string }>('select nombre from suplidores_propios where modulo = $1 order by creado, nombre', [modulo])).map(x => x.nombre);
+}
+/** Agrega un suplidor y devuelve el nombre que vale: si ya estaba (aunque escrito distinto), el que había. */
+export async function agregarSuplidor(db: Db, modulo: Modulo, texto: unknown): Promise<string> {
+  if (modulo === 'claro') throw Object.assign(new Error('En Claro solo se le compra a Claro.'), { statusCode: 400 });
+  const nombre = typeof texto === 'string' ? texto.replace(/\s+/g, ' ').trim() : '', clave = claveSuplidor(nombre);
+  if (!clave || nombre.length > 40) throw Object.assign(new Error('Escribe el nombre del suplidor (hasta 40 letras).'), { statusCode: 400 });
+  const ya = [...suplidoresDe(modulo), ...await suplidoresPropios(db, modulo)].find(s => claveSuplidor(s) === clave);
+  if (!ya) await db.q('insert into suplidores_propios (modulo, nombre) values ($1,$2) on conflict do nothing', [modulo, nombre]);
+  return ya ?? nombre;
+}
+/** Lo quita de la lista; los pedidos que ya lo tienen no cambian. */
+export async function quitarSuplidor(db: Db, modulo: Modulo, nombre: unknown) {
+  await db.q('delete from suplidores_propios where modulo = $1 and nombre = $2', [modulo, String(nombre ?? '')]);
 }
 
 /* ---------------- ajustes ---------------- */

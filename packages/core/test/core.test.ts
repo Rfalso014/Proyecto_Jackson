@@ -277,7 +277,7 @@ describe('Claro: costo de la lista del ERP y sugerido sin traslados', () => {
     ]);
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, hoja, 'Sheet1');
     const r = leerListaErp(new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })));
-    expect(r.costos).toEqual([{ modulo: 'claro', codigo: '7013378', costo: 1226.69, fecha: '17/12/2026' }, { modulo: 'claro', codigo: '7014338', costo: 7265.25, fecha: '16/12/2026' }]);
+    expect(r.costos).toEqual([{ modulo: 'claro', codigo: '7013378', costo: 1226.69, fecha: '17/12/2026' }, { modulo: 'claro', codigo: '7014338', costo: 7265.25, fecha: '16/12/2026' }, { modulo: 'ep', codigo: '1', costo: 8000, fecha: '' }]);
     expect(r.articulos.filter(a => a.modulo === 'claro').map(a => a.codigo)).toEqual(['7014338']);   // la comparación de Precios sigue con el importe
   });
 
@@ -326,7 +326,7 @@ describe('catálogos de accesorios: unir por código', async () => {
       { articulo_descrip: 'EP SAMSUNG A17 NEGRO', importe: 10995, costo: 8000, articulo_cod: '1', articulo_tipo: 'EQUIPO' }]);
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, hoja, 'Sheet1');
     const r = leerListaErp(new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })));
-    expect(r.costos.map(c => [c.modulo, c.codigo, c.costo])).toEqual([['acc', '5512', 101.69], ['acc', 'UNKFUE00126', 101.69]]);
+    expect(r.costos.map(c => [c.modulo, c.codigo, c.costo])).toEqual([['acc', '5512', 101.69], ['acc', 'UNKFUE00126', 101.69], ['ep', '1', 8000]]);   // el de EP es para el Excel de compra
     expect(r.articulos.map(a => [a.modulo, a.codigo, a.importe])).toEqual([['acc', '5512', 495], ['acc', 'UNKFUE00126', 0], ['ep', '1', 10995]]);
   });
 });

@@ -2,11 +2,12 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fmt, fmtMin, nombreTraslado, trasladosModelo } from '@baldera/core/calculo';
 import { titulo } from '@baldera/core/colores';
-import { origenTexto, proximaQuincena } from '@baldera/core/pedido-ui';
+import { claveSuplidor, origenTexto, proximaQuincena } from '@baldera/core/pedido-ui';
 import { MODULOS, type Modulo } from '@baldera/core/tipos';
 import { repartoDe, useEstado } from '../estado.ts';
 import { api } from '../api.ts';
-import { preciosDeModelo, rd } from './Precios.tsx';
+import { preciosDeModelo } from '@baldera/core/comparativa';
+import { rd } from './Precios.tsx';
 import { Ico, Ventana } from './ui.tsx';
 
 /** Lo que hay que revisar en el ERP antes de cargar (audio 3). No bloquea: queda anotado en el Histórico. */
@@ -28,10 +29,9 @@ export function VentanaPedido({ onCerrar, onCorreo, excelUrl }: { onCerrar: () =
   const total = filas.reduce((a, f) => a + f.l.cantidad, 0);
   // dinero: costo = precio del suplidor elegido (o el más barato si ese no lo tiene); venta = tu precio en la lista del ERP
   const qp = useQuery({ queryKey: ['precios', modulo], queryFn: () => api.precios(modulo), staleTime: 60_000 });
-  const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9ñ]/g, '');
   const dinero = filas.map(f => {
     const ps = preciosDeModelo(qp.data, f.g);
-    const delOrigen = ps.find(p => norm(p.fuente.nombre) === norm(f.l.origen)), p = delOrigen ?? ps[0];
+    const delOrigen = ps.find(p => claveSuplidor(p.fuente.nombre) === claveSuplidor(f.l.origen)), p = delOrigen ?? ps[0];
     const venta = qp.data?.erp.find(a => a.codigo === f.l.codigo)?.importe || null;
     return { costo: p ? p.item.precio : null, de: p ? p.fuente.nombre : null, otro: !!p && !delOrigen && modulo !== 'claro', venta };
   });
@@ -117,7 +117,7 @@ export function VentanaPedido({ onCerrar, onCorreo, excelUrl }: { onCerrar: () =
                 <td className="text-xs">{origenTexto(modulo, f.l.origen)}</td>
                 {hayDinero && <td className="text-right num text-xs">{dinero[k].costo == null ? <span className="opacity-40">—</span> : <>
                   <div className="font-semibold">{rd(f.l.cantidad * dinero[k].costo!)}</div>
-                  <div className={dinero[k].otro ? 'text-warning' : 'opacity-60'} title={dinero[k].otro ? `${origenTexto(modulo, f.l.origen)} no tiene precio de este modelo; se usa el de ${dinero[k].de}` : undefined}>
+                  <div className={dinero[k].otro ? 'text-warning' : 'opacity-60'} title={dinero[k].otro ? `${f.l.origen || 'Sin suplidor elegido'}${f.l.origen ? ' no tiene precio de este modelo' : ''}; se usa el de ${dinero[k].de}` : undefined}>
                     {rd(dinero[k].costo!)} c/u{dinero[k].otro ? ` · ${dinero[k].de}` : ''}</div></>}</td>}
                 <td>{(() => { const n = repartidas(f.rep), falta = f.l.cantidad - n; return <>
                   <div className="flex flex-wrap gap-1.5">{envios(f.rep).map(([i, q]) => (

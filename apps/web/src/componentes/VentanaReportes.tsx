@@ -311,7 +311,7 @@ function AMano({ aviso, modulo }: { aviso: Aviso; modulo: Modulo }) {
             <div className="flex items-center gap-2"><b className="text-sm">Lista de precios</b>
               <span className={`ml-auto text-xs font-semibold ${u?.lista ? '' : 'opacity-50'}`}>{u?.lista ? cuando(u.lista.creado) : 'sin datos'}</span></div>
             <div className="text-[11px] opacity-70 mt-1 truncate" title={u?.lista?.nombre}>{u?.lista ? u.lista.nombre : 'Todavía no se ha importado.'}</div>
-            {u?.lista?.resumen?.costoClaro != null && <div className="text-[11px] opacity-70 truncate">Claro: costo de {u.lista.resumen.costoClaro} equipos{u.lista.resumen.costoAcc ? ` · Accesorios: costo de ${u.lista.resumen.costoAcc}` : ''}</div>}
+            {u?.lista?.resumen?.costoClaro != null && <div className="text-[11px] opacity-70 truncate">Claro: costo de {u.lista.resumen.costoClaro} equipos{u.lista.resumen.costoAcc ? ` · Accesorios: costo de ${u.lista.resumen.costoAcc}` : ''}{u.lista.resumen.costoEp ? ` · Propios: costo de ${u.lista.resumen.costoEp}` : ''}</div>}
           </div>
         </div>
       </section>

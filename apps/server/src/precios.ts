@@ -3,7 +3,7 @@
    Los demás suplidores (grupo "otros") se ven en Equipos propios y Accesorios. */
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
-import { esPaginaJs, extraerPrecios, extraerPreciosJson, huellaNombre, leerListaErp, mapaEnlaces, type Modulo, type PrecioLeido } from '@baldera/core';
+import { esPaginaJs, extraerPrecios, extraerPreciosJson, huellaNombre, leerListaErp, mapaEnlaces, preciosParaCuadro, type Modelo, type Modulo, type Pedido, type PrecioLeido, type PreciosCuadro } from '@baldera/core';
 import type { Db } from './db.ts';
 import { listarEnlaces } from './datos.ts';
 import { leerConNavegador } from './navegador.ts';
@@ -134,8 +134,8 @@ export async function listar(db: Db, modulo: Modulo) {
     from precio_items i join precio_fuentes f on f.id = i.fuente_id
     where f.grupo = $1 and (i.vinculo = 'pendiente' or i.modulo = $2) order by i.nombre`, [grupo, modulo]);
   const [lista] = await db.q<{ nombre: string; creado: string; resumen: unknown }>('select nombre, creado, resumen from erp_listas where colocada order by creado desc limit 1');
-  const erp = await db.q<{ codigo: string; descripcion: string; base: string; importe: number; marca: string; tipo: string; red: string; costo: number | null; enlazado?: string }>(
-    `select p.codigo, p.descripcion, p.base, p.importe::float8 as importe, p.marca, p.tipo, p.red, c.costo::float8 as costo
+  const erp = await db.q<{ codigo: string; descripcion: string; base: string; importe: number; marca: string; tipo: string; red: string; costo: number | null; fechaCosto: string | null; enlazado?: string }>(
+    `select p.codigo, p.descripcion, p.base, p.importe::float8 as importe, p.marca, p.tipo, p.red, c.costo::float8 as costo, c.fecha as "fechaCosto"
      from erp_precios p left join erp_costos c on c.modulo = p.modulo and c.codigo = p.codigo where p.modulo = $1 order by p.base, p.codigo`, [modulo]);
   const memoria = await db.q<{ huella: string; modeloId: string | null; vinculo: 'confirmado' | 'ignorado'; ejemplo: string; creado: string }>(
     'select huella, modelo_id as "modeloId", vinculo, ejemplo, creado from precio_memoria where modulo = $1 order by creado desc', [modulo]);
@@ -183,7 +183,7 @@ export async function registroPrecios(db: Db, modulo: Modulo) {
 export async function guardarListaErp(db: Db, nombre: string, datos: Uint8Array, enEspera = false) {
   const r = leerListaErp(datos);
   if (!r.articulos.length && !r.costos.length) throw err('La lista no trae artículos con precio (columna "importe") ni costos (columna "costo").');
-  const resumen = { filas: r.filas, sinPrecio: r.sinPrecio, ep: r.articulos.filter(a => a.modulo === 'ep').length, claro: r.articulos.filter(a => a.modulo === 'claro').length, acc: r.articulos.filter(a => a.modulo === 'acc').length, costoClaro: r.costos.filter(c => c.modulo === 'claro').length, costoAcc: r.costos.filter(c => c.modulo === 'acc').length };
+  const resumen = { filas: r.filas, sinPrecio: r.sinPrecio, ep: r.articulos.filter(a => a.modulo === 'ep').length, claro: r.articulos.filter(a => a.modulo === 'claro').length, acc: r.articulos.filter(a => a.modulo === 'acc').length, costoClaro: r.costos.filter(c => c.modulo === 'claro').length, costoAcc: r.costos.filter(c => c.modulo === 'acc').length, costoEp: r.costos.filter(c => c.modulo === 'ep').length };
   if (enEspera && !(await db.q('select 1 from erp_listas where colocada limit 1')).length) enEspera = false;   // la primera lista se usa ya
   if (enEspera) {   // llegó sola: se guarda el archivo y se aplica al pulsar «Actualizar»
     await db.tx(async q => {
@@ -209,6 +209,20 @@ export async function guardarListaErp(db: Db, nombre: string, datos: Uint8Array,
     Object.assign(resumen, { cambios: await anotarErp(q, r.articulos) });
   });
   return resumen;
+}
+
+/** Para el Excel de la compra: los precios de cada modelo.
+ *  Un pedido ya enviado sale con los precios que se guardaron ese día. */
+export async function datosCuadro(db: Db, p: Pedido): Promise<(g: Modelo) => PreciosCuadro> {
+  const datos = await listar(db, p.modulo);
+  const costos = new Map((await db.q<{ codigo: string; costo: number; fecha: string | null }>('select codigo, costo::float8 as costo, fecha from erp_costos where modulo = $1', [p.modulo])).map(c => [c.codigo, c]));
+  type Guardado = { erp: number | null; costo?: number; suplidores: { fuente: string; precio: number }[] };
+  const guardado = new Map(p.estado !== 'enviado' ? [] : (await db.q<{ codigo: string; precios: Guardado | null }>('select codigo, precios from pedido_lineas where pedido_id = $1', [p.id])).flatMap(l => l.precios ? [[l.codigo, l.precios] as const] : []));
+  const codigos = (g: Modelo) => g.variantes.flatMap(v => [v.codigo, ...(v.partes ?? []).map(x => x.codigo)]);
+  return g => {
+    const hoy = preciosParaCuadro(datos, g, costos), x = codigos(g).map(c => guardado.get(c)).find(Boolean);
+    return x ? { codigo: hoy.codigo, venta: x.erp && (p.modulo !== 'claro' || x.erp > 100) ? x.erp : null, costo: x.costo ?? hoy.costo, suplidores: x.suplidores ?? [] } : hoy;
+  };
 }
 
 /** Costo (sin ITBIS) de cada equipo de Claro, de la última lista del ERP colocada. */

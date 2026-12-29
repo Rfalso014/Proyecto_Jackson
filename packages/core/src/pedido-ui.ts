@@ -1,11 +1,21 @@
 /* Constantes del pedido que también usa la web (sin depender de la librería de Excel). */
 export const ALMACENES_CLARO: Record<string, string> = { virella: 'CAD Virella (Santiago)', stodgo: 'CAD Santo Domingo', sanfran: 'CAD San Francisco' };
-/** A quién se le compra en cada módulo; el primero es el que sale puesto. */
+/** A quién se le compra en cada módulo; si varios tienen precio del modelo, sale puesto el primero de la lista. */
 const SUPLIDORES_EP = ['YO SMART', 'BRITO', 'BTS', 'Smartworld', 'CUBITT', 'ALTA SEÑAL'];
 const SUPLIDORES_ACC = ['BTS', '1HORA', 'UNYKO', 'OSORIO', 'ALTA SEÑAL'];
 export const suplidoresDe = (modulo: string) => modulo === 'acc' ? SUPLIDORES_ACC : SUPLIDORES_EP;
-export const origenTexto = (modulo: string, origen: string) => modulo === 'claro' ? (ALMACENES_CLARO[origen] || origen) : origen;
-export const origenPorDefecto = (modulo: string) => modulo === 'claro' ? 'virella' : suplidoresDe(modulo)[0];
+/** Los que usa en su hoja y no salen en la lista: se ofrecen al agregar otro en Equipos propios. */
+export const SUGERIDOS_EP = ['YDC TECHNOLOGY', 'LIBAtech', 'Slumg+imp', 'otux one', 'YATSAQ', 'GRUPO MARROS'];
+export const origenTexto = (modulo: string, origen: string) => modulo === 'claro' ? (ALMACENES_CLARO[origen] || origen) : origen || 'Sin suplidor';
+/** Claro siempre tiene almacén; en los demás no se pone suplidor hasta saber quién tiene precio (suplidorConPrecio). */
+export const origenPorDefecto = (modulo: string) => modulo === 'claro' ? 'virella' : '';
+/** Para reconocer al mismo suplidor aunque venga escrito distinto (BTS y BTSS son el mismo). */
+export const claveSuplidor = (nombre: string) => nombre.toLowerCase().replace(/[^a-z0-9ñ]/g, '').replace(/^btss$/, 'bts');
+/** El primero de tu lista de suplidores que tiene precio del modelo; '' si ninguno lo tiene. */
+export function suplidorConPrecio(modulo: string, conPrecio: string[]): string {
+  const claves = new Set(conPrecio.map(claveSuplidor));
+  return suplidoresDe(modulo).find(s => claves.has(claveSuplidor(s))) ?? '';
+}
 
 /* ---- Quincena: la mercancía tiene que estar en las tiendas antes del día de cobro (15 y 30; en febrero, el último día). ---- */
 export interface Quincena { cobro: Date; llegar: Date; jueves: Date | null; dias: number }

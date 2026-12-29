@@ -12,6 +12,7 @@
     "./tipos": "./src/tipos.ts",
     "./pedido-ui": "./src/pedido-ui.ts",
     "./precios": "./src/precios.ts",
+    "./comparativa": "./src/comparativa.ts",
     "./codigos": "./src/codigos.ts",
     "./enlaces": "./src/enlaces.ts",
     "./lista-foto": "./src/lista-foto.ts",

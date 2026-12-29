@@ -453,7 +453,7 @@ describe('listas en PDF (catálogos de accesorios)', () => {
     };
     await P.guardarListaErp(db, 'vieja.xlsx', lista(false));
     expect(await P.listar(db, 'acc')).toMatchObject({ contra: 'precio', erp: [{ codigo: '5512', costo: null }] });
-    expect(await P.guardarListaErp(db, 'report_xls.xlsx', lista(true))).toMatchObject({ acc: 2, costoAcc: 2, costoClaro: 1 });
+    expect(await P.guardarListaErp(db, 'report_xls.xlsx', lista(true))).toMatchObject({ acc: 2, costoAcc: 2, costoClaro: 1, costoEp: 1 });
     const acc = await P.listar(db, 'acc');
     expect(acc.contra).toBe('costo');
     expect(acc.erp.map(a => [a.codigo, a.importe, a.costo])).toEqual(expect.arrayContaining([['5512', 495, 101.69], ['UNKFUE00126', 0, 101.69]]));

@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { titulo } from '@baldera/core/colores';
 import { api, type FuentePrecio, type LecturaFoto, type ListaFoto } from '../api.ts';
 import { useEstado } from '../estado.ts';
-import type { Equipo } from './Precios.tsx';
+import type { Equipo } from '@baldera/core/comparativa';
 import { Cabecera } from './Resumen.tsx';
 import { Cargando, Ico } from './ui.tsx';
 
