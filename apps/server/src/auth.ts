@@ -138,13 +138,15 @@ export function registrarAuth(app: FastifyInstance, db: Db): Auth {
     (await db.q<{ n: number }>(`select count(*)::int as n from usuarios where activo and rol = 'comprador' and id <> $1`, [sinId ?? -1]))[0].n;
 
   app.addHook('onRequest', async (req: FastifyRequest, rep: FastifyReply) => {
-    if (!req.url.startsWith('/api/')) return;
-    const libre = ['/api/login', '/api/sesion', '/api/estado', '/api/primer-usuario', '/api/crear-cuenta'].some(p => req.url.startsWith(p));
+    // la ruta registrada, no el texto de la dirección: «/%61pi/…» llega a la misma ruta y antes se saltaba esta revisión
+    const ruta = req.routeOptions.url ?? req.url.split('?')[0];
+    if (!ruta.startsWith('/api/')) return;
+    const libre = ['/api/login', '/api/sesion', '/api/estado', '/api/primer-usuario', '/api/crear-cuenta'].includes(ruta);
     if (libre || !(await requiereLogin())) return;
     const u = await sesionDe(req);
     if (!u) return rep.code(401).send({ error: 'Inicia sesión' });
     req.usuario = u;
-    if (u.rol === 'almacen' && req.method !== 'GET' && !req.url.startsWith('/api/logout') && !req.url.startsWith('/api/mi-clave'))
+    if (u.rol === 'almacen' && req.method !== 'GET' && !['/api/logout', '/api/mi-clave'].includes(ruta))
       return rep.code(403).send({ error: 'Tu usuario es de solo consulta' });
   });
 

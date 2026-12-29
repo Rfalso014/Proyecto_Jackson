@@ -53,7 +53,7 @@ const codigoDe = (x: unknown) => {
 /* Protección simple contra peticiones de otros sitios (no hay login):
    toda petición que cambia datos debe traer este encabezado, que un sitio ajeno no puede enviar sin permiso. */
 app.addHook('onRequest', async (req, rep) => {
-  if (req.url.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.headers['x-asistente'] !== '1')
+  if ((req.routeOptions.url ?? req.url).startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.headers['x-asistente'] !== '1')
     return rep.code(403).send({ error: 'Petición no permitida' });
 });
 
